@@ -94,7 +94,7 @@ Each entry in `vacuums[]`:
 | `overlay_blend` | string (CSS `mix-blend-mode`) | `"normal"` | Same as above | E.g. `"lighten"` to isolate the path over the floorplan. |
 | `integration_entity` | string | auto-resolved | Integration only | The `sensor.*_anyvac_map` entity. Auto-resolves; override only if you have an unusual setup. |
 | `clean_type` | `"dry" \| "wet" \| "both"` | — | Degraded mode only (no integration) | **Legacy.** With the AnyVac integration (1.66.0+) the role lives there: set it in the card editor (Role), in the integration's options, or with `anyvac.set_vacuum_role`. A value left here is uploaded once to a vacuum that has no role in the integration yet, then ignored. Without the integration it is the vacuum's capability for estimates and layers (auto-detected from `clean_action` when unset). |
-| `presets` | `SettingPreset[]` | `[]` | `ui_mode: manual` | Named "how" bundles shown as chips on this vacuum's controller. Needs 2+ entries to render any chips. See [Presets](#presets). |
+| `presets` | `SettingPreset[]` | `[]` | Degraded mode only (no integration) | **Legacy with the AnyVac integration (1.67.0+):** the presets live there — edit them in the card editor (Setting presets) or with `anyvac.set_presets`. A list left here is uploaded once to a vacuum that has no presets in the integration yet, then ignored. See [Presets](#presets). |
 | `hide_map` | boolean | `false` | Integration only | Hide the vacuum's own raw SLAM map image; show only the floorplan + vector robot/path. |
 | `path_color` | string (hex) | the vacuum's own `color` | Integration only | Dry-path stroke colour. |
 | `mop_path_color` | string (hex) | a fixed wet blue | Integration only | Wet (mop) trace band colour. Deliberately not defaulted to the vacuum's colour — kept as a universal "this was mopped" signal. |
@@ -384,6 +384,16 @@ Two different concepts, both called "presets" but scoped differently:
 
 Named **"how"** bundles for a single vacuum, shown as chips on its own
 controller card. You pick one, then pick rooms on the map.
+
+**With the AnyVac integration (1.67.0+)** the presets and the chosen one are
+stored in the integration, not in this config: every clean that comes without
+its own `settings` — from this card, another card, an automation or a voice
+assistant — runs with the vacuum's chosen preset, and `anyvac.clean` /
+`anyvac.plan` take `preset: "Quick"` (or `{vacuum: preset}`) to pick one by
+name. The chips change the choice for every dashboard (`anyvac.select_preset`).
+The editor writes the list with `anyvac.set_presets`; there the suction is
+called `fan_speed`. The fields below are the card's names for the same thing;
+the list in this config is used only without the integration.
 
 | Key | Type | Notes |
 |---|---|---|

@@ -4,6 +4,35 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.67.0
+
+Pairs with integration 1.67.0 (needs it: the card no longer sends the presets
+with a clean).
+
+- **The setting presets moved into the integration.** Corridor + Bedroom
+  started from a Room Card (field 2026-11-28) ran with the robots' firmware
+  settings — S7 in quiet, S8 mopping with the suction on, S6 one pass —
+  because only this card knew the presets and sent them as `settings`. The
+  integration now keeps each vacuum's presets and the chosen one, and uses it
+  for every clean that comes without `settings`.
+  - The card sends `anyvac.clean` without `settings` (`_v2Settings` deleted;
+    the per-vacuum START too).
+  - Presets and the chosen one are read from the sensor (`presets`,
+    `preset_active`). A chip goes to `anyvac.select_preset`, so the choice is
+    the same on every dashboard; it re-fetches the plan preview (passes change
+    the times).
+  - Editor → Setting presets writes the list through `anyvac.set_presets`
+    (600 ms after the last change, one call while typing) and removes the old
+    `presets` key from the card config. Mop mode / intensity options come from
+    the robot's own selects when Clean action names none. A failed save shows
+    under the presets. New presets get an id that is not taken yet (deleting
+    one and adding another could repeat an id before).
+  - Presets already in the config (or the Default made from Clean action, when
+    it sets anything) are uploaded once, only to a vacuum whose integration has
+    none yet (`presets_set: false`), with the chip chosen here so far.
+  - Without the integration, or with one older than 1.67.0, the config presets
+    work as before.
+
 ## 1.66.0
 
 Pairs with integration 1.66.0 (needs it: the card no longer sends the roles

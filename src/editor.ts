@@ -34,6 +34,7 @@ import {
   placeRoomsInCrop,
   type RoomConfigLike,
 } from "./seatfit";
+import { fromBackend, toBackend, freshId, type BackendPreset } from "./presets";
 
 // ── Tab type ─────────────────────────────────────────────────────────────────
 
@@ -563,20 +564,87 @@ export class AnyVacCardEditor extends LitElement {
     this._setVacuum(vacIdx, { clean_action: { ...existing, ...updates } as CleanAction });
   }
 
+  /** The integration's sensor attributes when it keeps presets (1.67.0:
+   *  `presets_set` is published, true or false); undefined otherwise. */
+  private _intPresetAttrs(vac: VacuumConfig): Record<string, any> | undefined {
+    const ie = this._intEntityFor(vac);
+    const at = ie ? (this.hass.states[ie]?.attributes as Record<string, any> | undefined) : undefined;
+    return at && at.presets_set !== undefined ? at : undefined;
+  }
+  /** Edited here, not yet confirmed by the sensor. */
+  @state() private _presetDraft: Record<string, SettingPreset[]> = {};
+  @state() private _presetError: Record<string, string> = {};
+  private _presetTimers: Record<string, ReturnType<typeof setTimeout>> = {};
+
+  /** A vacuum's presets: the integration's (1.67.0) once it has them, else the
+   *  card config's (degraded mode, older integration, before the upload). */
+  private _presetsOf(vac: VacuumConfig): SettingPreset[] {
+    const draft = this._presetDraft[vac.entity];
+    if (draft) return draft;
+    const at = this._intPresetAttrs(vac);
+    if (at?.presets_set && Array.isArray(at.presets)) return (at.presets as BackendPreset[]).map(fromBackend);
+    return vac.presets ?? [];
+  }
+  /** With the integration the list is written there (`anyvac.set_presets`,
+   *  600 ms after the last change, so typing a label is one call) and the
+   *  old `presets` key leaves the card config; without it, into the config. */
+  private _writePresets(vacIdx: number, list: SettingPreset[]): void {
+    const vac = this._config.vacuums[vacIdx];
+    if (!this._intPresetAttrs(vac)) { this._setVacuum(vacIdx, { presets: list }); return; }
+    this._presetDraft = { ...this._presetDraft, [vac.entity]: list };
+    clearTimeout(this._presetTimers[vac.entity]);
+    this._presetTimers[vac.entity] = setTimeout(() => void this._flushPresets(vac.entity), 600);
+    if ("presets" in vac) {
+      const { presets: _old, ...rest } = vac;
+      const vacuums = [...this._config.vacuums];
+      vacuums[vacIdx] = rest as VacuumConfig;
+      const next = { ...this._config, vacuums };
+      this._config = next; this._fire(next);
+    }
+  }
+  private async _flushPresets(entity: string): Promise<void> {
+    const list = this._presetDraft[entity];
+    if (!list) return;
+    let error = "";
+    try {
+      await (this.hass as any).callService("anyvac", "set_presets", { vacuum: entity, presets: list.map(toBackend) });
+    } catch (err: any) {
+      error = String(err?.message ?? err);
+      console.warn("[anyvac-card] set_presets failed:", err);
+    }
+    this._presetError = { ...this._presetError, [entity]: error };
+    // The sensor reports the stored list within a moment; drop the draft then
+    // (unless it was edited again meanwhile).
+    setTimeout(() => {
+      if (this._presetDraft[entity] !== list) return;
+      const { [entity]: _d, ...rest } = this._presetDraft;
+      this._presetDraft = rest;
+    }, error ? 0 : 1500);
+  }
   private _setPreset(vacIdx: number, presetIdx: number, updates: Partial<SettingPreset>): void {
-    const presets = [...(this._config.vacuums[vacIdx].presets ?? [])];
+    const presets = [...this._presetsOf(this._config.vacuums[vacIdx])];
     presets[presetIdx] = { ...presets[presetIdx], ...updates };
-    this._setVacuum(vacIdx, { presets });
+    this._writePresets(vacIdx, presets);
   }
   private _addPreset(vacIdx: number): void {
-    const existing = this._config.vacuums[vacIdx].presets ?? [];
-    const presets = [...existing, { id: "preset" + (existing.length + 1), label: "New preset" }];
-    this._setVacuum(vacIdx, { presets });
+    const existing = this._presetsOf(this._config.vacuums[vacIdx]);
+    this._writePresets(vacIdx, [...existing, { id: freshId(existing), label: "New preset" }]);
     this._openPresets = new Set([...this._openPresets, vacIdx]);
   }
   private _deletePreset(vacIdx: number, presetIdx: number): void {
-    const presets = (this._config.vacuums[vacIdx].presets ?? []).filter((_, i) => i !== presetIdx);
-    this._setVacuum(vacIdx, { presets });
+    this._writePresets(vacIdx, this._presetsOf(this._config.vacuums[vacIdx]).filter((_, i) => i !== presetIdx));
+  }
+  /** A mop select of the vacuum: from Clean action, else its device's select
+   *  with that translation key (what the integration sends to). */
+  private _mopSelectFor(vac: VacuumConfig, key: "mop_mode" | "mop_intensity"): string | undefined {
+    const ca = vac.clean_action as Partial<NativeAutoCleanAction> | undefined;
+    const set = key === "mop_mode" ? ca?.mop_mode_entity : ca?.mop_intensity_entity;
+    if (set) return set;
+    if (!this._intPresetAttrs(vac)) return undefined;
+    const reg = (this.hass as any)?.entities as Record<string, any> | undefined;
+    const dev = reg?.[vac.entity]?.device_id;
+    if (!dev) return undefined;
+    return Object.keys(reg!).find((id) => id.startsWith("select.") && reg![id]?.device_id === dev && reg![id]?.translation_key === key);
   }
 
   private _setGlobal(idx: number, updates: Partial<GlobalAction>): void {
@@ -1343,17 +1411,26 @@ export class AnyVacCardEditor extends LitElement {
   }
 
   private _renderPresetsSection(vacIdx: number, vac: VacuumConfig) {
-    const presets = vac.presets ?? [];
+    const presets = this._presetsOf(vac);
     const speeds: string[] = (this.hass.states[vac.entity]?.attributes["fan_speed_list"] as string[]) ?? [];
-    const ca = vac.clean_action as Partial<NativeAutoCleanAction> | undefined;
-    const mopModeEnt = ca?.mop_mode_entity;
-    const mopIntEnt = ca?.mop_intensity_entity;
+    const mopModeEnt = this._mopSelectFor(vac, "mop_mode");
+    const mopIntEnt = this._mopSelectFor(vac, "mop_intensity");
+    const inInt = !!this._intPresetAttrs(vac);
+    const err = this._presetError[vac.entity];
     return this._panel("Setting presets",
-      presets.length ? `${presets.length} preset${presets.length > 1 ? "s" : ""}` : "None — the clean action's defaults are used",
+      presets.length ? `${presets.length} preset${presets.length > 1 ? "s" : ""}`
+        : inInt ? "None — the robot's own settings are used" : "None — the clean action's defaults are used",
       this._openPresets.has(vacIdx), (o) => this._togglePresets(vacIdx, o), () => html`
-        ${this._hint("Named “how” bundles picked on the robot sheet.",
-          html`Mop entities come from Clean action above; presets only set the values. With fewer
-            than 2 presets no chips are shown and the Clean action's defaults are used.`)}
+        ${inInt
+          ? this._hint("Named “how” bundles, chosen with the chips on the robot sheet.",
+              html`Stored in the AnyVac integration: every clean without its own settings — from this
+                card, another card, an automation or a voice assistant — uses the chosen preset, and
+                <code>anyvac.clean</code> can pick one by name (<code>preset</code>). The choice is
+                shared by every dashboard.`)
+          : this._hint("Named “how” bundles picked on the robot sheet.",
+              html`Mop entities come from Clean action above; presets only set the values. With fewer
+                than 2 presets no chips are shown and the Clean action's defaults are used.`)}
+        ${err ? html`<p class="hint hint--error">Could not save the presets: ${err}</p>` : nothing}
         ${presets.map((p, pi) => html`
           <div class="sub-section">
             <div class="sub-title sub-title--row">

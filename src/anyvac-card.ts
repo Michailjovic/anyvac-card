@@ -124,6 +124,7 @@ import {
   type FurnitureItem, type FurnitureCorner, type UnitBox,
 } from "./furniture";
 import { planOrder } from "./startseq";
+import { fromBackend, toBackend, meaningful, type BackendPreset } from "./presets";
 import { hexToRgb, tintMapImage } from "./maptint";
 
 /** docs/25 §10 follow-up: one auto-discovered "care" row (consumable time-left +
@@ -1219,7 +1220,7 @@ export class AnyVacCard extends LitElement {
    *  for the portal). */
   protected updated(): void {
     this._runMarkerGlides();
-    this._migrateRoles();
+    this._migrateToIntegration();
     if (this._alignSession && !this._alignHost) {
       const raw = (this.constructor as typeof AnyVacCard).elementStyles;
       const sheets: CSSStyleSheet[] = [];
@@ -2125,7 +2126,7 @@ export class AnyVacCard extends LitElement {
     // 1) When the vacuum has selectable presets, the active one is the user's
     //    current intent — derive its mode from its values (so picking "Mokrý"
     //    flips the estimate to wet immediately, before the clean even starts).
-    if ((vac.presets?.length ?? 0) >= 2) {
+    if (this._settingPresets(vac).length >= 2) {
       const ap = this._activePreset(vac);
       const wet = (ap.mop_intensity != null && ap.mop_intensity !== "" && ap.mop_intensity !== "off")
         || (ap.mop_mode != null && ap.mop_mode !== "");
@@ -2145,15 +2146,16 @@ export class AnyVacCard extends LitElement {
     return role.wet && !role.dry ? "wet" : "dry";
   }
 
-  /** Vacuums whose `clean_type` was already sent this page load. */
+  /** Vacuums whose `clean_type` / presets were already sent this page load. */
   private _rolesSent = new Set<string>();
+  private _presetsUploaded = new Set<string>();
   /** One-time upload of the card's old `clean_type` config to the integration
    *  (1.66.0). Only for a vacuum whose integration publishes roles and has
    *  none set (`role_set: false`); once the integration has one — from here,
    *  another card, the options or a service call — the config value is
    *  ignored for good (`_vacCleanType`). The editor drops the key the next
-   *  time the role is changed there. */
-  private _migrateRoles(): void {
+   *  time the role is changed there. Presets follow the same rule (1.67.0). */
+  private _migrateToIntegration(): void {
     for (const v of this._config?.vacuums ?? []) {
       if (!v.clean_type || this._rolesSent.has(v.entity)) continue;
       const at = this._intAttrs(v);
@@ -2161,6 +2163,21 @@ export class AnyVacCard extends LitElement {
       this._rolesSent.add(v.entity);
       void (this.hass as any).callService("anyvac", "set_vacuum_role", { vacuum: v.entity, role: v.clean_type })
         .catch((err: unknown) => console.warn("[anyvac-card] could not upload the role of", v.entity, err));
+    }
+    // Setting presets (1.67.0): the same once-only rule, keyed on
+    // `presets_set`. The choice made in this card so far goes along.
+    for (const v of this._config?.vacuums ?? []) {
+      if (this._presetsUploaded.has(v.entity)) continue;
+      const at = this._intAttrs(v);
+      if (!at || at.presets_set === undefined || at.presets_set) continue;
+      const list = this._configPresets(v);
+      if (!meaningful(list, !!v.presets?.length)) continue;
+      this._presetsUploaded.add(v.entity);
+      const active = this._activePresetId(v);
+      void (this.hass as any).callService("anyvac", "set_presets", {
+        vacuum: v.entity, presets: list.map(toBackend),
+        ...(list.some((p) => p.id === active) ? { active } : {}),
+      }).catch((err: unknown) => console.warn("[anyvac-card] could not upload the presets of", v.entity, err));
     }
   }
 
@@ -2267,7 +2284,7 @@ export class AnyVacCard extends LitElement {
    *  The card's own `clean_type` config is read only where the integration
    *  has nothing: degraded mode (no integration, docs/14 §8), an integration
    *  before 1.66.0, and the moment before the one-time upload of that config
-   *  lands (`_migrateRoles`, `role_set: false`). Without a config value,
+   *  lands (`_migrateToIntegration`, `role_set: false`). Without a config value,
    *  degraded mode keeps the old guess from the Clean action (docs/31). */
   private _vacCleanType(vac: VacuumConfig): { dry: boolean; wet: boolean } {
     const at = this._intAttrs(vac);
@@ -2787,34 +2804,11 @@ export class AnyVacCard extends LitElement {
     }
     return out;
   }
-  /** Per-vacuum, per-pass settings for anyvac.clean (2026-07-26) — every capable
-   *  vacuum contributes its OWN active preset's fan speed / mop mode / mop
-   *  intensity / repeat, keyed by entity id. Mirrors the extraction already used
-   *  for the single-vacuum manual START (`_startClean`): a pass only reads
-   *  mop_mode/mop_intensity when it's actually the wet pass (the backend forces
-   *  mop off for a dry pass regardless).
-   *  Previously this searched each vacuum's own preset LIST for one that
-   *  "looked" wet/dry and, worse, stopped after the FIRST capable vacuum per
-   *  kind — so one vacuum's fan_speed silently won for every other vacuum doing
-   *  that pass (e.g. S6's preset overriding S7's), and the active preset chip
-   *  the user actually picked was ignored in favor of that heuristic search. */
-  private _v2Settings(): Record<string, Record<string, Record<string, unknown>>> | undefined {
-    const out: Record<string, Record<string, Record<string, unknown>>> = {};
-    for (const kind of ["dry", "wet"] as const) {
-      for (const v of this._config.vacuums) {
-        const role = this._vacCleanType(v);
-        if (!(kind === "dry" ? role.dry : role.wet)) continue;
-        const ap = this._activePreset(v);
-        const s: Record<string, unknown> = {};
-        if (ap.suction_level) s.fan_speed = ap.suction_level;
-        if (kind === "wet" && ap.mop_mode) s.mop_mode = ap.mop_mode;
-        if (kind === "wet" && ap.mop_intensity) s.mop_intensity = ap.mop_intensity;
-        if (ap.repeat && ap.repeat > 1) s.repeat = ap.repeat;
-        if (Object.keys(s).length) (out[kind] ??= {})[v.entity] = s;
-      }
-    }
-    return Object.keys(out).length ? out : undefined;
-  }
+  // `_v2Settings()` (each vacuum's active preset sent as `settings`) was
+  // deleted in 1.67.0: the integration keeps the presets and the chosen one,
+  // and the planner uses it whenever a call has no `settings` (presets.py) —
+  // so a Room Card, an automation or a voice assistant clean with the same
+  // settings as this card.
   /** Backend plan preview (anyvac.plan, response-only): room key -> vacuum entity,
    *  plus the sequence-aware ETA (docs/19) computed server-side from the real
    *  per-robot assignment + the Roborock app's room order (room_sequence). */
@@ -2848,7 +2842,9 @@ export class AnyVacCard extends LitElement {
     // The effective roles stand in for the old `vacuums` restriction: a role
     // changed (here, in another card or in the options) re-fetches the plan.
     const roles = this._config.vacuums.map((v) => this._vacCleanType(v));
-    return JSON.stringify([selKeys, mode, roles, this._pinsAttr()]);
+    // The chosen presets set passes (and so the times) of the plan.
+    const presets = this._config.vacuums.map((v) => this._activePresetId(v));
+    return JSON.stringify([selKeys, mode, roles, presets, this._pinsAttr()]);
   }
   private _fetchPlan(selKeys: string[], mode: "dry" | "wet" | "both"): void {
     const key = this._planKey(selKeys, mode);
@@ -2901,7 +2897,6 @@ export class AnyVacCard extends LitElement {
     const sent = this._call("anyvac", "clean", {
       rooms: roomKeys,
       mode,
-      ...(this._v2Settings() ? { settings: this._v2Settings() } : {}),
     });
     this._playStartSeq(roomKeys, mode);
     await sent;
@@ -4668,7 +4663,11 @@ export class AnyVacCard extends LitElement {
   }
 
   /** Setting presets for a vacuum; falls back to a single default synthesized from clean_action. */
-  private _settingPresets(vac: VacuumConfig): SettingPreset[] {
+  /** The card config's own presets (before 1.67.0 the only ones): the list,
+   *  or a single default synthesized from clean_action. Read only in degraded
+   *  mode, with an integration older than 1.67.0, and until the one-time
+   *  upload lands (`_migrateToIntegration`). */
+  private _configPresets(vac: VacuumConfig): SettingPreset[] {
     if (vac.presets && vac.presets.length) return vac.presets;
     const ca = vac.clean_action as Partial<NativeAutoCleanAction> | undefined;
     return [{
@@ -4680,8 +4679,33 @@ export class AnyVacCard extends LitElement {
       repeat: ca?.repeat,
     }];
   }
+  /** The vacuum's presets as the integration keeps them (1.67.0), when it
+   *  does: `presets_set` true. Undefined → the card's own config applies. */
+  private _intPresets(vac: VacuumConfig): { presets: SettingPreset[]; active: string | null } | undefined {
+    const at = this._intAttrs(vac);
+    if (!at || !at.presets_set || !Array.isArray(at.presets)) return undefined;
+    return { presets: (at.presets as BackendPreset[]).map(fromBackend), active: (at.preset_active as string) ?? null };
+  }
+  /** Setting presets for a vacuum. With the integration (1.67.0+) they live
+   *  there (presets.py) and the planner uses the chosen one for every caller;
+   *  the card only shows them and changes the choice. */
+  private _settingPresets(vac: VacuumConfig): SettingPreset[] {
+    const ip = this._intPresets(vac);
+    if (ip) return ip.presets.length ? ip.presets : [{ id: "default", label: this._t("Default") }];
+    return this._configPresets(vac);
+  }
+  /** Preset chosen here and sent (`anyvac.select_preset`), shown until the
+   *  sensor reports it. */
+  @state() private _presetSent = new Map<string, string>();
   private _activePresetId(vac: VacuumConfig): string {
     const presets = this._settingPresets(vac);
+    const ip = this._intPresets(vac);
+    if (ip) {
+      const sent = this._presetSent.get(vac.entity);
+      if (sent && sent !== ip.active && presets.some((p) => p.id === sent)) return sent;
+      if (ip.active && presets.some((p) => p.id === ip.active)) return ip.active;
+      return presets[0]?.id ?? "default";
+    }
     const sel = this._activePresets.get(vac.entity);
     if (sel && presets.some((p) => p.id === sel)) return sel;
     return presets[0]?.id ?? "default";
@@ -4691,7 +4715,20 @@ export class AnyVacCard extends LitElement {
     const id = this._activePresetId(vac);
     return presets.find((p) => p.id === id) ?? presets[0];
   }
+  /** With the integration's presets the choice is shared — every dashboard
+   *  and caller uses it (`anyvac.select_preset`); otherwise it is this card's. */
   private _setActivePreset(vac: VacuumConfig, id: string): void {
+    if (this._intPresets(vac)) {
+      const sent = new Map(this._presetSent);
+      sent.set(vac.entity, id);
+      this._presetSent = sent;
+      void (this.hass as any).callService("anyvac", "select_preset", { vacuum: vac.entity, preset: id })
+        .catch((err: unknown) => {
+          console.warn("[anyvac-card] select_preset failed:", err);
+          const back = new Map(this._presetSent); back.delete(vac.entity); this._presetSent = back;
+        });
+      return;
+    }
     const next = new Map(this._activePresets);
     next.set(vac.entity, id);
     this._activePresets = next;
@@ -4743,20 +4780,12 @@ export class AnyVacCard extends LitElement {
     // session tracking are backend-side (anyvac.clean, docs/14 §3.7). No in-flight
     // tracking, events or notifications here (docs/14 §3.1, §3.10).
     if (this._intAttrs(vac)) {
-      const ap = this._activePreset(vac);
-      const mode = this._liveCleanType(vac);
-      const s: Record<string, unknown> = {};
-      if (ap.suction_level) s.fan_speed = ap.suction_level;
-      if (mode === "wet" && ap.mop_mode) s.mop_mode = ap.mop_mode;
-      if (mode === "wet" && ap.mop_intensity) s.mop_intensity = ap.mop_intensity;
-      if (ap.repeat && ap.repeat > 1) s.repeat = ap.repeat;
+      // The settings come from the vacuum's chosen preset in the integration
+      // (1.67.0) — chosen with the chips, so nothing to send here.
       await this._call("anyvac", "clean", {
         rooms: selected.map((r) => r.key),
-        mode,
+        mode: this._liveCleanType(vac),
         vacuums: [vac.entity],
-        // Settings are per-vacuum since 2026-07-26 (backend now expects
-        // {kind: {vacuum_ref: {...}}}, not a flat {kind: {...}} shared object).
-        ...(Object.keys(s).length ? { settings: { [mode]: { [vac.entity]: s } } } : {}),
       });
       return;
     }
