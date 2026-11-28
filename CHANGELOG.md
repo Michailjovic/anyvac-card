@@ -4,6 +4,48 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.66.0
+
+Pairs with integration 1.66.0 (needs it: the card no longer sends the roles
+with the plan).
+
+- **The vacuum roles moved into the integration.** `anyvac.clean {rooms:
+  ["Bedroom"], mode: "both"}` from anything but this card (Room Card, an
+  automation, a voice assistant) gave both passes to S8, because only this
+  card knew that S6 and S7 vacuum and S8 mops — it sent that as `vacuums`.
+  The integration now stores a role per vacuum and the planner uses it
+  whenever a call has no `vacuums`, so every caller gets the same plan.
+  - The card sends `anyvac.plan` / `anyvac.clean` without `vacuums`
+    (`_v2Vacuums` deleted). A per-vacuum START still limits to that vacuum.
+  - Which passes a vacuum does is read from its sensor (`role_effective`:
+    the role and the hardware), so a role changed in the options or in
+    another card shows here and re-fetches the plan preview.
+  - Editor → Role writes through `anyvac.set_vacuum_role` and removes the
+    old `clean_type` key from the card config. Without the integration (or
+    with one older than 1.66.0) it keeps the config value as before.
+  - A `clean_type` already in the config is uploaded once, only to a vacuum
+    whose integration has no role set yet (`role_set: false`); after that it
+    is ignored.
+
+## 1.65.4
+
+Pairs with integration 1.65.4.
+
+- **A robot stopped on its own error says so in the queue.** Its lane and the
+  room it was cleaning show the error ("Dustbin missing", "Main brush jammed",
+  …) instead of a live % that stopped moving (field 2026-11-27: S7 with a
+  badly seated dustbin looked like it was still cleaning the Bedroom).
+
+## 1.65.3
+
+Pairs with integration 1.65.3 (the card skips 1.63–1.65: those were
+integration-only releases).
+
+- **The queue says why a robot waits to charge.** When the integration's
+  timing model puts a charging stop in front of a room
+  (`planned_stops`, integration 1.65.3), the room shows "Charges to N % first ·
+  ~M min" above it. Before, the queue had an unexplained gap of an hour.
+
 ## 1.62.1
 
 Pairs with integration 1.62.1. Field fixes after the first night with 1.62.0.

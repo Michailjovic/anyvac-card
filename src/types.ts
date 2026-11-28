@@ -375,7 +375,10 @@ export interface VacuumConfig {
   overlay_blend?: string;
   /** Entity id of the AnyVac companion sensor (sensor.*_anyvac_map) for integration mode. */
   integration_entity?: string;
-  /** Vacuum's clean-type role for the dry/wet layers; derived from clean_action if unset. */
+  /** Legacy (before 1.66.0): the vacuum's role. With the AnyVac integration
+   *  the role lives there (`anyvac.set_vacuum_role`); this key is uploaded
+   *  once when the integration has none and ignored after that. Still used
+   *  in degraded mode (no integration); derived from clean_action if unset. */
   clean_type?: "dry" | "wet" | "both";
   /** Manual-mode setting presets (named "how" bundles). Legacy clean_action = presets[0] if unset. */
   presets?: SettingPreset[];

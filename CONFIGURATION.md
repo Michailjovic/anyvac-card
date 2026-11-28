@@ -93,7 +93,7 @@ Each entry in `vacuums[]`:
 | `overlay_opacity` | number (0–100) | `55` | `base: combined`, or merged with a shared floorplan | Opacity of the vacuum's own raw map drawn over the floorplan. |
 | `overlay_blend` | string (CSS `mix-blend-mode`) | `"normal"` | Same as above | E.g. `"lighten"` to isolate the path over the floorplan. |
 | `integration_entity` | string | auto-resolved | Integration only | The `sensor.*_anyvac_map` entity. Auto-resolves; override only if you have an unusual setup. |
-| `clean_type` | `"dry" \| "wet" \| "both"` | auto-detected from live `mop_signal` (integration) or `clean_action` (degraded) | Always | The vacuum's own cleaning **capability** — not the runtime Dry/Wet/Both switch on the controller. Set explicitly on a mixed-capability fleet if auto-detect guesses wrong. |
+| `clean_type` | `"dry" \| "wet" \| "both"` | — | Degraded mode only (no integration) | **Legacy.** With the AnyVac integration (1.66.0+) the role lives there: set it in the card editor (Role), in the integration's options, or with `anyvac.set_vacuum_role`. A value left here is uploaded once to a vacuum that has no role in the integration yet, then ignored. Without the integration it is the vacuum's capability for estimates and layers (auto-detected from `clean_action` when unset). |
 | `presets` | `SettingPreset[]` | `[]` | `ui_mode: manual` | Named "how" bundles shown as chips on this vacuum's controller. Needs 2+ entries to render any chips. See [Presets](#presets). |
 | `hide_map` | boolean | `false` | Integration only | Hide the vacuum's own raw SLAM map image; show only the floorplan + vector robot/path. |
 | `path_color` | string (hex) | the vacuum's own `color` | Integration only | Dry-path stroke colour. |

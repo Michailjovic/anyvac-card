@@ -1219,6 +1219,7 @@ export class AnyVacCard extends LitElement {
    *  for the portal). */
   protected updated(): void {
     this._runMarkerGlides();
+    this._migrateRoles();
     if (this._alignSession && !this._alignHost) {
       const raw = (this.constructor as typeof AnyVacCard).elementStyles;
       const sheets: CSSStyleSheet[] = [];
@@ -2144,6 +2145,25 @@ export class AnyVacCard extends LitElement {
     return role.wet && !role.dry ? "wet" : "dry";
   }
 
+  /** Vacuums whose `clean_type` was already sent this page load. */
+  private _rolesSent = new Set<string>();
+  /** One-time upload of the card's old `clean_type` config to the integration
+   *  (1.66.0). Only for a vacuum whose integration publishes roles and has
+   *  none set (`role_set: false`); once the integration has one — from here,
+   *  another card, the options or a service call — the config value is
+   *  ignored for good (`_vacCleanType`). The editor drops the key the next
+   *  time the role is changed there. */
+  private _migrateRoles(): void {
+    for (const v of this._config?.vacuums ?? []) {
+      if (!v.clean_type || this._rolesSent.has(v.entity)) continue;
+      const at = this._intAttrs(v);
+      if (!at || at.role === undefined || at.role_set) continue;
+      this._rolesSent.add(v.entity);
+      void (this.hass as any).callService("anyvac", "set_vacuum_role", { vacuum: v.entity, role: v.clean_type })
+        .catch((err: unknown) => console.warn("[anyvac-card] could not upload the role of", v.entity, err));
+    }
+  }
+
   /** Self-calibrated clean-time estimate learned by the backend integration,
    *  per room name + type (dry/wet). Null when no integration / no learned value. */
   private _backendEstimate(vac: VacuumConfig, room: RoomConfig, kind: "dry" | "wet"): number | null {
@@ -2239,21 +2259,26 @@ export class AnyVacCard extends LitElement {
     for (const th of sorted) { if (d <= th.days) return th.color; }
     return "rgba(255,77,77,0.85)";
   }
-  /** A vacuum's clean-type role (dry/wet) — explicit config, else auto-detected.
-   *  Auto-detect prefers the backend's live hardware signal (docs/31): a water
-   *  box is a HARDWARE fact (`mop_signal.water_box_mode`/`water_mode_name`,
-   *  same source `planner.py._capable()` uses server-side), unlike guessing
-   *  from whether the user happened to fill in `clean_action.mop_mode`/
-   *  `mop_intensity` — that heuristic mis-detected a wet-capable robot as
-   *  dry-only whenever its Clean action left `suction_level` unset (docs/30
-   *  §6 finding 4). Degraded mode (`_intAttrs` returns undefined — no
-   *  integration, or old schema) has no such signal and keeps the old
-   *  config-based guess, per canon rule 3 (docs/14). */
+  /** A vacuum's role: which passes the planner gives it by default (dry/wet).
+   *  Since integration 1.66.0 the role lives in the integration
+   *  (`anyvac.set_vacuum_role`, roles.py) and the sensor publishes what the
+   *  planner will actually use — `role_effective`, the role AND the hardware —
+   *  so this card, any other card and an automation all see one answer.
+   *  The card's own `clean_type` config is read only where the integration
+   *  has nothing: degraded mode (no integration, docs/14 §8), an integration
+   *  before 1.66.0, and the moment before the one-time upload of that config
+   *  lands (`_migrateRoles`, `role_set: false`). Without a config value,
+   *  degraded mode keeps the old guess from the Clean action (docs/31). */
   private _vacCleanType(vac: VacuumConfig): { dry: boolean; wet: boolean } {
+    const at = this._intAttrs(vac);
+    const eff = at?.role_effective as { dry?: boolean; wet?: boolean } | undefined;
+    if (eff && typeof eff === "object" && (at?.role_set || !vac.clean_type)) {
+      return { dry: !!eff.dry, wet: !!eff.wet };
+    }
     if (vac.clean_type === "dry") return { dry: true, wet: false };
     if (vac.clean_type === "wet") return { dry: false, wet: true };
     if (vac.clean_type === "both") return { dry: true, wet: true };
-    const sig = this._intAttrs(vac)?.mop_signal as Record<string, any> | undefined;
+    const sig = at?.mop_signal as Record<string, any> | undefined;
     if (sig) {
       const wet = sig.water_box_mode != null || !!sig.water_mode_name;
       return { dry: true, wet };
@@ -2733,20 +2758,13 @@ export class AnyVacCard extends LitElement {
   // footgun in portrait, where hold-to-hide is easy to trigger. If it comes back it
   // needs that decision made first, not a dangling helper waiting to be wired up.
   // ── Clean intent → backend planner (kontrakt v2, docs/14 §3.7) ─────────────
-  /** Per-kind vacuum restriction for anyvac.clean/plan, from the configured roles —
-   *  preserves the user's dry/wet split even when a robot is both-capable. */
-  private _v2Vacuums(): { dry: string[]; wet: string[] } {
-    const dry: string[] = [], wet: string[] = [];
-    for (const v of this._config.vacuums) {
-      const role = this._vacCleanType(v);
-      if (role.dry) dry.push(v.entity);
-      if (role.wet) wet.push(v.entity);
-    }
-    return { dry, wet };
-  }
+  // `_v2Vacuums()` (the card's roles sent as a `vacuums` restriction) was
+  // deleted in 1.66.0: the integration owns the roles and the planner uses
+  // them whenever a call has no `vacuums` (roles.py) — so a Room Card, an
+  // automation or a voice assistant get the same plan as this card.
   /** Rooms the backend plan (anyvac.plan) could NOT assign a robot to for the
-   *  current mode — e.g. the mode needs a wet pass but every vacuum configured
-   *  with a wet role (docs/14 §3.7 `_v2Vacuums`) can't/didn't take the room.
+   *  current mode — e.g. the mode needs a wet pass but every vacuum with a wet
+   *  role (the integration's vacuum roles, 1.66.0) can't/didn't take the room.
    *  Found live 2026-07-18: a "Both" run where the card's `clean_type` config
    *  restricted wet to a single vacuum produced ZERO visible feedback when
    *  that vacuum's assignment came back empty — the user just watched dry
@@ -2812,7 +2830,7 @@ export class AnyVacCard extends LitElement {
   private _planFetchKey = "";
   /** Identity of a plan preview: everything the backend's answer depends on.
    *
-   *  room_pins is part of it (not just selKeys/mode/vacuums) so that tapping an
+   *  room_pins is part of it (not just selKeys/mode/roles) so that tapping an
    *  avatar to cycle a room's pin (_cycleRoomPin → anyvac.pin_room) invalidates
    *  the cached plan and re-fetches as soon as the backend's room_pins attribute
    *  updates — without it the dock avatar stayed stuck on the old assignment
@@ -2827,7 +2845,10 @@ export class AnyVacCard extends LitElement {
    *  summary and the landscape meta bar count). Both callers now share this, so
    *  they cannot drift apart again. */
   private _planKey(selKeys: string[], mode: "dry" | "wet" | "both"): string {
-    return JSON.stringify([selKeys, mode, this._v2Vacuums(), this._pinsAttr()]);
+    // The effective roles stand in for the old `vacuums` restriction: a role
+    // changed (here, in another card or in the options) re-fetches the plan.
+    const roles = this._config.vacuums.map((v) => this._vacCleanType(v));
+    return JSON.stringify([selKeys, mode, roles, this._pinsAttr()]);
   }
   private _fetchPlan(selKeys: string[], mode: "dry" | "wet" | "both"): void {
     const key = this._planKey(selKeys, mode);
@@ -2837,7 +2858,7 @@ export class AnyVacCard extends LitElement {
       try {
         const res = await (this.hass as any).callService(
           "anyvac", "plan",
-          { rooms: selKeys, mode, vacuums: this._v2Vacuums() },
+          { rooms: selKeys, mode },
           undefined, false, true,
         ) as { response?: { plan?: Record<string, any> } } | void;
         if (this._planFetchKey !== key) return;  // stale response
@@ -2880,7 +2901,6 @@ export class AnyVacCard extends LitElement {
     const sent = this._call("anyvac", "clean", {
       rooms: roomKeys,
       mode,
-      vacuums: this._v2Vacuums(),
       ...(this._v2Settings() ? { settings: this._v2Settings() } : {}),
     });
     this._playStartSeq(roomKeys, mode);
@@ -3690,12 +3710,18 @@ export class AnyVacCard extends LitElement {
 
   /** Queues of the running job, in the card's vacuum order. Null = an
    *  integration that publishes no `queues` (older than 1.60). */
-  private _jobLanes(jp: Record<string, any>): Array<{ ent: string; vac?: VacuumConfig; items: Array<Record<string, any>> }> | null {
+  private _jobLanes(jp: Record<string, any>): Array<{ ent: string; vac?: VacuumConfig; items: Array<Record<string, any>>; stops?: Array<Record<string, any>>; error?: string | null }> | null {
     const queues = jp.queues as Record<string, any> | undefined;
     if (!queues || typeof queues !== "object") return null;
     const order = new Map(this._config.vacuums.map((v, i) => [v.entity, i] as const));
     return Object.entries(queues)
-      .map(([ent, q]) => ({ ent, vac: this._config.vacuums.find((v) => v.entity === ent), items: (q?.items ?? []) as Array<Record<string, any>> }))
+      .map(([ent, q]) => ({
+        ent, vac: this._config.vacuums.find((v) => v.entity === ent), items: (q?.items ?? []) as Array<Record<string, any>>,
+        // Charging stops the integration's timing model put in (≥ 1.65.3).
+        stops: (Array.isArray(q?.planned_stops) ? q.planned_stops : []) as Array<Record<string, any>>,
+        // The robot stopped on its own error (≥ 1.65.4), e.g. "no_dustbin".
+        error: typeof q?.robot_error === "string" ? q.robot_error : null,
+      }))
       .sort((a, b) => (order.get(a.ent) ?? 99) - (order.get(b.ent) ?? 99));
   }
 
@@ -3713,6 +3739,27 @@ export class AnyVacCard extends LitElement {
     return this._t(map[r] ?? (r.replace(/_/g, " ") || "blocked"));
   }
 
+  /** The robot's own error, readable: "no_dustbin" → "Dustbin missing". */
+  private _robotErrorLabel(code: string): string {
+    const map: Record<string, string> = {
+      no_dustbin: "Dustbin missing",
+      main_brush_jammed: "Main brush jammed",
+      side_brush_jammed: "Side brush jammed",
+      wheels_suspended: "Wheels suspended",
+      robot_trapped: "Robot trapped",
+      robot_tilted: "Robot tilted",
+      wheels_jammed: "Wheels jammed",
+      bumper_stuck: "Bumper stuck",
+      filter_blocked: "Filter blocked",
+      low_battery: "Battery low",
+      error: "Robot error",
+    };
+    const label = map[code];
+    if (label) return this._t(label);
+    const words = code.replace(/_/g, " ");
+    return words.charAt(0).toUpperCase() + words.slice(1);
+  }
+
   private _roomLabel(it: Record<string, any>, names: Map<string, string>): string {
     const rooms = (Array.isArray(it.rooms) && it.rooms.length ? it.rooms : [it.room]) as string[];
     return rooms.map((r) => names.get(r) ?? r).join(", ");
@@ -3720,7 +3767,7 @@ export class AnyVacCard extends LitElement {
 
   /** One queue item. `withRobot` (time view) adds the robot's chip. */
   private _renderQueueRow(
-    lane: { ent: string; vac?: VacuumConfig; items: Array<Record<string, any>> },
+    lane: { ent: string; vac?: VacuumConfig; items: Array<Record<string, any>>; stops?: Array<Record<string, any>>; error?: string | null },
     it: Record<string, any>,
     names: Map<string, string>,
     withRobot: boolean,
@@ -3743,7 +3790,9 @@ export class AnyVacCard extends LitElement {
       : html`<ha-icon class="q-lead" icon=${kind === "wet" ? "mdi:water" : "mdi:broom"}
           style=${styleMap(st === "active" || st === "sent" ? { color } : {})}></ha-icon>`;
     let right: unknown;
-    if (st === "active") right = html`<b class="q-pct">${pct}&thinsp;%</b>`;
+    if (st === "active" && lane.error) {
+      right = html`<span class="q-err"><ha-icon icon="mdi:alert-circle-outline"></ha-icon>${this._robotErrorLabel(lane.error)}</span>`;
+    } else if (st === "active") right = html`<b class="q-pct">${pct}&thinsp;%</b>`;
     else if (st === "sent") right = html`<span>${this._t("starting")}</span>`;
     else if (st === "done") right = html`<span>${it.finish_at ? this._clockStr(it.finish_at) : ""}</span>`;
     else if (st === "blocked") {
@@ -3774,8 +3823,14 @@ export class AnyVacCard extends LitElement {
             @pointermove=${this._holdMove} @pointerup=${this._holdEnd} @pointerleave=${this._holdEnd} @pointercancel=${this._holdEnd}>
             <div class="hold-ring"></div><ha-icon icon="mdi:skip-next"></ha-icon><span>${this._t("Skip · hold")}</span></button>`}
       </div>` : nothing;
+    const stop = st === "queued" ? (lane.stops ?? []).find((s) => s.before_item === it.id && s.type === "charge") : undefined;
+    const stopRow = stop ? html`
+      <div class="q-stop"><ha-icon icon="mdi:battery-charging-outline"></ha-icon>
+        <span>${this._t("Charges to {pct} % first", { pct: Math.round(Number(stop.to_pct ?? 0)) })}</span>
+        <span class="q-right">~${Math.round(Number(stop.est_min ?? 0))} min</span></div>` : nothing;
     return html`
       <div class="q-item ${sel ? "q-item--sel" : ""}">
+        ${stopRow}
         <div class="q-row q-row--${st}" role=${editable ? "button" : nothing} tabindex=${editable ? "0" : nothing}
           aria-expanded=${editable ? (sel ? "true" : "false") : nothing}
           @click=${editable ? () => { this._queueSel = sel ? null : String(it.id); } : nothing}
@@ -3850,7 +3905,7 @@ export class AnyVacCard extends LitElement {
             if (!items.length) return nothing;
             const kinds = [...new Set(items.map((it) => (it.kind === "wet" ? "wet" : "dry")))];
             const cur = items.find((it) => it.state === "active" || it.state === "sent");
-            const sub = cur ? this._roomLabel(cur, names)
+            const sub = l.error ? this._robotErrorLabel(l.error) : cur ? this._roomLabel(cur, names)
               : items.every((it) => it.state === "done" || it.state === "blocked") ? this._t("done") : this._t("waiting");
             return html`
               <div class="q-lane">
@@ -14193,6 +14248,12 @@ export class AnyVacCard extends LitElement {
     }
     .q-pct { color: rgb(var(--avc-ok-rgb)); font-weight: 600; }
     .q-wait { display: inline-flex; align-items: center; gap: 3px; }
+    .q-err { display: inline-flex; align-items: center; gap: 3px; color: rgb(var(--avc-err-rgb)); font-weight: 600; }
+    .q-err ha-icon { --mdc-icon-size: 14px; }
+    .q-stop { display: flex; align-items: center; gap: 6px; padding: 2px 8px 2px 10px;
+      font-size: var(--avc-th-fs-micro, 10px); color: rgba(var(--avc-ink-rgb), 0.6); }
+    .q-stop ha-icon { --mdc-icon-size: 14px; color: rgb(var(--avc-warn-rgb)); }
+    .q-stop .q-right { margin-left: auto; }
     .q-bar { position: absolute; left: 8px; right: 8px; bottom: 3px; height: 3px; border-radius: 2px; background: rgba(var(--avc-ink-rgb), 0.08); overflow: hidden; }
     .q-bar span { display: block; height: 100%; }
     .q-retry, .q-act {

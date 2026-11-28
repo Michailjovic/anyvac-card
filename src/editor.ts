@@ -1062,8 +1062,52 @@ export class AnyVacCardEditor extends LitElement {
       </div>`;
   }
 
-  private _roleLabel(ct: VacuumConfig["clean_type"]): string {
+  private _roleLabel(ct: string | undefined): string {
     return ct === "dry" ? "Dry" : ct === "wet" ? "Wet" : ct === "both" ? "Dry + wet" : "Auto role";
+  }
+
+  /** The vacuum's role as the integration has it (1.66.0, `role` / `role_set`
+   *  on its map sensor); undefined in degraded mode or before 1.66.0. */
+  private _intRole(vac: VacuumConfig): { role: string; set: boolean } | undefined {
+    const ie = this._intEntityFor(vac);
+    const at = ie ? (this.hass.states[ie]?.attributes as Record<string, any> | undefined) : undefined;
+    return at && typeof at.role === "string" ? { role: at.role, set: !!at.role_set } : undefined;
+  }
+
+  /** Role picked here and sent, shown until the sensor reports it. */
+  @state() private _roleSent: Record<string, string> = {};
+
+  private _roleOf(vac: VacuumConfig): "auto" | "dry" | "wet" | "both" {
+    const r = this._intRole(vac);
+    if (!r) return vac.clean_type ?? "auto";
+    const sent = this._roleSent[vac.entity];
+    if (sent && sent !== r.role) return sent as "auto";
+    // Not set in the integration yet: the card uploads the config value once.
+    return (r.set || !vac.clean_type ? r.role : vac.clean_type) as "auto";
+  }
+
+  /** With the integration the role is stored there (`anyvac.set_vacuum_role`),
+   *  so every card and automation plans the same; the old `clean_type` key is
+   *  dropped from the card config on the way. Degraded mode keeps the key. */
+  private _setRole(idx: number, vac: VacuumConfig, role: "auto" | "dry" | "wet" | "both"): void {
+    if (!this._intRole(vac)) {
+      this._setVacuum(idx, { clean_type: role === "auto" ? undefined : role });
+      return;
+    }
+    this._roleSent = { ...this._roleSent, [vac.entity]: role };
+    void (this.hass as any).callService("anyvac", "set_vacuum_role", { vacuum: vac.entity, role })
+      .catch((err: unknown) => {
+        console.warn("[anyvac-card] set_vacuum_role failed:", err);
+        const { [vac.entity]: _drop, ...rest } = this._roleSent;
+        this._roleSent = rest;
+      });
+    if ("clean_type" in vac) {
+      const { clean_type: _ct, ...rest } = vac;
+      const vacuums = [...this._config.vacuums];
+      vacuums[idx] = rest as VacuumConfig;
+      const next = { ...this._config, vacuums };
+      this._config = next; this._fire(next);
+    }
   }
 
   private _renderVacuumAccordion(vac: VacuumConfig, idx: number) {
@@ -1083,7 +1127,7 @@ export class AnyVacCardEditor extends LitElement {
           </span>
           <div class="acc-info">
             <span class="acc-name"><span class="acc-dot" style=${styleMap({ background: color })}></span>${name}</span>
-            <span class="acc-sub">${this._roleLabel(vac.clean_type)} · ${vac.entity || "no entity"}</span>
+            <span class="acc-sub">${this._roleLabel(this._roleOf(vac))} · ${vac.entity || "no entity"}</span>
           </div>
           ${this._rowMenu("vac-" + idx, name, [
             { label: "Move up", icon: "mdi:arrow-up", action: () => this._moveVacuum(idx, -1), disabled: idx === 0 },
@@ -1103,16 +1147,22 @@ export class AnyVacCardEditor extends LitElement {
             ${this._colorField("Colour", vac.color ? this._resolveColor(vac.color, "green") : undefined,
               DEFAULT_VACUUM_PALETTE.map((hex) => ({ hex })),
               v => this._setVacuum(idx, { color: v || undefined }), DEFAULT_VACUUM_PALETTE[idx % DEFAULT_VACUUM_PALETTE.length])}
-            ${this._segmented<"auto" | "dry" | "wet" | "both">("Role", vac.clean_type ?? "auto",
+            ${this._segmented<"auto" | "dry" | "wet" | "both">("Role", this._roleOf(vac),
               [{ value: "auto", label: "Auto" },
                { value: "dry", label: "Dry", icon: "mdi:broom" },
                { value: "wet", label: "Wet", icon: "mdi:water" },
                { value: "both", label: "Both", icon: "mdi:water-plus" }],
-              v => this._setVacuum(idx, { clean_type: v === "auto" ? undefined : v }))}
-            ${this._hint("What this robot can do — not the Dry/Wet choice for a run.",
-              html`Controls which time estimate and which dry/wet layer it uses. "Auto" detects it
-                from the clean action; "Both" follows the live water mode (needs the integration
-                sensor). The run-time Dry/Wet/Both choice is made on the card.`)}
+              v => this._setRole(idx, vac, v))}
+            ${this._intRole(vac)
+              ? this._hint("Which passes the planner gives this robot — not the Dry/Wet choice for a run.",
+                  html`Stored in the AnyVac integration, so other cards, automations and voice
+                    assistants get the same plan. "Auto" = what the hardware can do; a role never
+                    gives a pass the hardware cannot. Also in the integration's options. The
+                    run-time Dry/Wet/Both choice is made on the card.`)
+              : this._hint("What this robot can do — not the Dry/Wet choice for a run.",
+                  html`Controls which time estimate and which dry/wet layer it uses. "Auto" detects
+                    it from the clean action. With the AnyVac integration (1.66.0+) the role is
+                    stored there instead. The run-time Dry/Wet/Both choice is made on the card.`)}
 
             ${this._renderSensorsSection(idx, vac)}
             ${this._renderMapSection(idx, vac)}

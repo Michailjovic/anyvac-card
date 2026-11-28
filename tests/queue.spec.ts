@@ -35,7 +35,8 @@ const JOB = {
       Q("w1", "Hall", "wet", "blocked", { reason: "water_shortage" }),
       Q("w2", "Kitchen", "wet", "queued", { waits_for: ["vacuum.s7"], start_at: "2030-01-01T16:25:00Z" }),
       Q("w3", "Bathroom", "wet", "queued", { waits_for: ["vacuum.s7"], start_at: "2030-01-01T16:30:00Z" }),
-    ] },
+    ], planned_stops: [{ type: "charge", before_item: "w3", est_min: 36.4, to_pct: 72,
+      start_at: "2030-01-01T16:28:00Z", finish_at: "2030-01-01T17:04:00Z" }] },
   },
 };
 const SP = [{ name: "Trash bin", x: 1200, y: 900, px: { x: 200, y: 150 }, home_px: null, room: "Kitchen" }];
@@ -116,6 +117,40 @@ test("lanes by robot: states from job_progress.queues, removed rows gone, wet wa
   expect(s.lanes[2].rows[1].right).toBe("after S7");
   expect(s.lanes[2].rows[0].cls).toContain("q-row--blocked");
   expect(s.alerts).toContain("S8: Hall (wet) — water tank empty");
+});
+
+test("a charging stop the timing model put in shows before the room it is for", async ({ page }) => {
+  await mount(page);
+  const stops = await page.evaluate(() => {
+    const root = (window as any).__card.shadowRoot as ShadowRoot;
+    return Array.from(root.querySelectorAll(".q-item")).filter((i) => i.querySelector(".q-stop")).map((i) => ({
+      stop: (i.querySelector(".q-stop")?.textContent ?? "").replace(/\s+/g, " ").trim(),
+      room: (i.querySelector(".q-name")?.textContent ?? "").trim(),
+    }));
+  });
+  expect(stops).toEqual([{ stop: "Charges to 72 % first ~36 min", room: "Bathroom" }]);
+});
+
+test("a robot stopped on its own error says so in its lane and on the room under way", async ({ page }) => {
+  await mount(page);
+  await page.evaluate(() => {
+    const card = (window as any).__card;
+    const st = { ...card.hass.states };
+    const s = st["sensor.anyvac_s7"];
+    const jp = JSON.parse(JSON.stringify(s.attributes.job_progress));
+    jp.queues["vacuum.s7"].robot_error = "no_dustbin";
+    st["sensor.anyvac_s7"] = { ...s, attributes: { ...s.attributes, job_progress: jp } };
+    for (const id of ["s6", "s8"]) {
+      const o = st["sensor.anyvac_" + id];
+      st["sensor.anyvac_" + id] = { ...o, attributes: { ...o.attributes, job_progress: jp } };
+    }
+    card.hass = { ...card.hass, states: st };
+  });
+  await page.waitForTimeout(300);
+  const s = await q(page);
+  expect(s.lanes[1].sub).toBe("Dustbin missing");
+  expect(s.lanes[1].rows[0].right).toBe("Dustbin missing");
+  expect(s.lanes[1].rows[1].right).not.toContain("Dustbin");
 });
 
 test("the view toggle switches to Now / Next / Done and is remembered", async ({ page }) => {
