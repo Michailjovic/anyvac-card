@@ -570,6 +570,7 @@ generated from
 | `anyvac.goto` | Pin & go — send a vacuum to one point, given as % of the map image. |
 | `anyvac.zone_clean` | Clean a rectangular zone, given as two opposite corners in % of the map image. |
 | `anyvac.cancel` | Stop any running AnyVac job(s), optionally returning vacuums to base. |
+| `anyvac.live_view` | "Someone is looking at these vacuums" — the card sends it every 60 s while it is visible (card 1.70.0), so a cleaning vacuum without the local live position (S6, S7 MaxV) gets its map from the cloud at the interval set in the integration options (docs/54). Requires integration ≥ 1.70.0; older integrations are simply not called. |
 | `anyvac.select_rooms` | Change the shared room selection (set/add/remove/toggle/clear). |
 | `anyvac.pin_room` | Pin a room to a specific vacuum for a given pass (dry/wet), overriding automatic assignment. Auto-clears once that pass is actually cleaned. |
 | `anyvac.set_layers` | Set shared dry/wet path visibility on the map (synced across browsers). |

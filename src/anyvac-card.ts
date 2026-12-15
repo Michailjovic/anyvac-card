@@ -23,6 +23,7 @@ import {
   EDITOR_NAME,
   CARD_VERSION,
   HOLD_DURATION_MS,
+  LIVE_VIEW_EVERY_MS,
   HOLD_MOVE_CANCEL_PX,
   STATUS_MAP,
   STATUS_MUTED,
@@ -761,6 +762,10 @@ export class AnyVacCard extends LitElement {
    *  cleaning/paused and debug_room_progress is on, so it does not re-render otherwise. */
   @state() private _now = Date.now();
   private _tickTimer: number | null = null;
+  // docs/54 A2.1: `anyvac.live_view` heartbeat while the card is visible.
+  private _liveViewTimer: number | null = null;
+  private _liveViewAt = 0;
+  private _onVisibility: (() => void) | null = null;
   // NOTE (docs/14 canon): the card holds NO cleaning-session state. Tracking, history,
   // estimates and room detection live in the anyvac integration — the card only renders
   // sensor data and sends intents.
@@ -874,6 +879,13 @@ export class AnyVacCard extends LitElement {
     }
     this._setupPanelViewObserver();
     this._scheduleMeasure();
+    if (!this._liveViewTimer) {
+      this._liveViewTimer = window.setInterval(() => this._sendLiveView(), LIVE_VIEW_EVERY_MS);
+    }
+    if (!this._onVisibility) {
+      this._onVisibility = () => this._sendLiveView(true);
+      document.addEventListener("visibilitychange", this._onVisibility);
+    }
     if (!this._tickTimer) {
       this._tickTimer = window.setInterval(() => {
         // Only re-render (update the clock) when debug progress is on AND a vacuum is
@@ -1178,6 +1190,12 @@ export class AnyVacCard extends LitElement {
     if (this._measureTimer !== null) { clearTimeout(this._measureTimer); this._measureTimer = null; }
     if (this._settleTimer !== null) { clearTimeout(this._settleTimer); this._settleTimer = null; }
     if (this._tickTimer) { clearInterval(this._tickTimer); this._tickTimer = null; }
+    if (this._liveViewTimer) { clearInterval(this._liveViewTimer); this._liveViewTimer = null; }
+    if (this._onVisibility) {
+      document.removeEventListener("visibilitychange", this._onVisibility);
+      this._onVisibility = null;
+    }
+    this._liveViewAt = 0; // a reconnect announces itself again at once
     if (this._onWinResize) {
       window.removeEventListener("resize", this._onWinResize);
       window.removeEventListener("orientationchange", this._onWinResize);
@@ -1220,6 +1238,7 @@ export class AnyVacCard extends LitElement {
    *  for the portal). */
   protected updated(): void {
     this._runMarkerGlides();
+    this._sendLiveView();
     this._migrateToIntegration();
     if (this._alignSession && !this._alignHost) {
       const raw = (this.constructor as typeof AnyVacCard).elementStyles;
@@ -1681,6 +1700,27 @@ export class AnyVacCard extends LitElement {
 
   /** Kontrakt v2 gate: attributes of the vacuum's integration sensor, only when the
    *  integration speaks schema_version ≥ 2. Older backends → smart features off. */
+  /** docs/54 A2.1: tell the integration that someone is looking at the shown
+   *  vacuums, so a cleaning vacuum without the local live position gets its
+   *  map from the cloud faster. Sent only while the page is visible, at most
+   *  once per minute (`force` = the page just became visible). Older
+   *  integrations without the service are left alone. Not a write: the
+   *  backend decides what to fetch (docs/14 rule 1). */
+  private _sendLiveView(force = false): void {
+    if (!this.hass || !this._config || !this.isConnected) return;
+    if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+    if (!this.hass.services?.["anyvac"]?.["live_view"]) return;
+    const now = Date.now();
+    if (!force && now - this._liveViewAt < LIVE_VIEW_EVERY_MS - 5000) return;
+    const vacuums = this._shownOrdered()
+      .map((i) => this._config.vacuums[i])
+      .filter((v) => v && this._intAttrs(v))
+      .map((v) => v.entity);
+    if (!vacuums.length) return;
+    this._liveViewAt = now;
+    void (this.hass as any).callService("anyvac", "live_view", { vacuums }).catch(() => undefined);
+  }
+
   private _intAttrs(vac: VacuumConfig): Record<string, any> | undefined {
     const ent = this._intEntity(vac);
     const at = ent ? (this.hass.states[ent]?.attributes as Record<string, any> | undefined) : undefined;

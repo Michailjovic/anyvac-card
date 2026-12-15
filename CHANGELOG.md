@@ -4,6 +4,23 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.70.0
+
+Pairs with integration 1.70.0 (docs/54 part A). Card 1.68–1.69 were not
+released; the number follows the integration.
+
+- **Faster live map for vacuums without the local live position.** While the
+  card is visible it tells the integration which vacuums it shows
+  (`anyvac.live_view`, once a minute, and at once when the tab becomes
+  visible again). A cleaning vacuum that has no local live diff (S6, S7 MaxV)
+  then gets its map from the cloud every few seconds instead of every 30 s.
+  Nothing new to draw: it arrives in the same `live` attribute the S8 already
+  uses.
+- Nothing is sent from a hidden tab, vacuums hidden on the map are left out,
+  vacuums without the integration are never listed, and an integration older
+  than 1.70.0 (no such service) is not called.
+- Tests: 4 new Playwright cases (`live-view.spec.ts`).
+
 ## 1.67.0
 
 Pairs with integration 1.67.0 (needs it: the card no longer sends the presets
