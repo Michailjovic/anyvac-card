@@ -153,6 +153,26 @@ test("a robot stopped on its own error says so in its lane and on the room under
   expect(s.lanes[1].rows[1].right).not.toContain("Dustbin");
 });
 
+test("a room running long says so on its row (docs/54 B2)", async ({ page }) => {
+  await mount(page);
+  await page.evaluate(() => {
+    const card = (window as any).__card;
+    const st = { ...card.hass.states };
+    const jp = JSON.parse(JSON.stringify(st["sensor.anyvac_s7"].attributes.job_progress));
+    Object.assign(jp.queues["vacuum.s7"].items[0], { overrun: true, overrun_min: 6.4 });
+    for (const id of ["s6", "s7", "s8"]) {
+      const o = st["sensor.anyvac_" + id];
+      st["sensor.anyvac_" + id] = { ...o, attributes: { ...o.attributes, job_progress: jp } };
+    }
+    card.hass = { ...card.hass, states: st };
+  });
+  await page.waitForTimeout(300);
+  const s = await q(page);
+  expect(s.lanes[1].rows[0].name).toBe("Kitchen Running long · +6 min");
+  expect(s.lanes[1].rows[1].name).toBe("Bathroom"); // only the room under way
+  expect(s.lanes[1].rows[0].right).toBe("64 %");
+});
+
 test("the view toggle switches to Now / Next / Done and is remembered", async ({ page }) => {
   await mount(page);
   await shadow(page, '.q-view[aria-label="By time"]').click();
@@ -319,4 +339,114 @@ test("service point flags stay upright whatever angle the vacuum's map is seated
     return out;
   });
   expect(angles).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+});
+
+test("the finish time carries the backend's band (docs/54 B3)", async ({ page }) => {
+  await mount(page);
+  const set = async (extra: Record<string, unknown>) => {
+    await page.evaluate((extra) => {
+      const card = (window as any).__card;
+      const st = { ...card.hass.states };
+      const jp = { ...st["sensor.anyvac_s7"].attributes.job_progress, ...extra };
+      for (const id of ["s6", "s7", "s8"]) {
+        const o = st["sensor.anyvac_" + id];
+        st["sensor.anyvac_" + id] = { ...o, attributes: { ...o.attributes, job_progress: jp } };
+      }
+      card.hass = { ...card.hass, states: st };
+    }, extra);
+    await page.waitForTimeout(300);
+    return page.evaluate(() =>
+      [...(window as any).__card.shadowRoot.querySelectorAll(".eta-band")].map((e: HTMLElement) => ({
+        text: e.textContent!.trim(), learning: e.classList.contains("eta-band--learning"), title: e.title,
+      })),
+    );
+  };
+  const high = await set({ finish_band_min: 4, confidence: "high" });
+  expect(high.length).toBeGreaterThan(0);
+  expect(high.every((b) => b.text === "±4 min" && !b.learning)).toBe(true);
+  expect(await set({ finish_band_min: 1, confidence: "high" })).toEqual([]);
+  const low = await set({ finish_band_min: 9, confidence: "low" });
+  expect(low.length).toBeGreaterThan(0);
+  expect(low.every((b) => b.text === "±–" && b.learning && b.title.includes("learned"))).toBe(true);
+});
+
+test("a wait and a saved zone in the queue (docs/54 B6)", async ({ page }) => {
+  await mount(page);
+  const until = new Date(Date.now() + 12.5 * 60000).toISOString();
+  await page.evaluate((until) => {
+    const card = (window as any).__card;
+    const st = { ...card.hass.states };
+    const jp = JSON.parse(JSON.stringify(st["sensor.anyvac_s8"].attributes.job_progress));
+    jp.open_wait = true;
+    jp.queues["vacuum.s8"].items = [
+      { id: "wt1", type: "wait", kind: "wait", room: null, rooms: [], state: "active", wait_min: 20, wait_until: until },
+      { id: "wt2", type: "wait", kind: "wait", room: null, rooms: [], state: "queued",
+        until: { entity_id: "input_boolean.dinner", state: "off" }, start_at: "2030-01-01T16:30:00Z" },
+      { id: "z1", type: "zone", kind: "wet", room: null, rooms: [], state: "queued", zones: ["Sofa", "Rug"],
+        start_at: "2030-01-01T16:40:00Z" },
+    ];
+    st["input_boolean.dinner"] = { entity_id: "input_boolean.dinner", state: "on", attributes: { friendly_name: "Dinner" } };
+    for (const id of ["s6", "s7", "s8"]) {
+      const o = st["sensor.anyvac_" + id];
+      st["sensor.anyvac_" + id] = { ...o, attributes: { ...o.attributes, job_progress: jp } };
+    }
+    card.hass = { ...card.hass, states: st };
+  }, until);
+  await page.waitForTimeout(300);
+  const s = await q(page);
+  expect(s.lanes[2].rows.map((r) => r.name)).toEqual(["Wait · 20 min", "Wait for Dinner: off", "Zone: Sofa, Rug"]);
+  expect(s.lanes[2].rows[0].right).toMatch(/^1[23] min left Continue$/);
+  expect(await page.evaluate(() => (window as any).__card.shadowRoot.querySelector(".hero-title")?.textContent)).toContain("done not before");
+  await shadow(page, ".q-continue").click();
+  expect((await calls(page, "edit_job")).at(-1)).toEqual({ end_wait: ["wt1"] });
+  await shadow(page, ".q-item--zone .q-row").click();
+  await shadow(page, ".q-item--zone .q-act--err").click();
+  expect((await calls(page, "edit_job")).at(-1)).toEqual({ remove_items: ["z1"] });
+});
+
+test("robot sheet during a job: zones join the queue, a wait goes before the next room (docs/54 B6)", async ({ page }) => {
+  await mount(page);
+  await page.evaluate(async () => {
+    const card = (window as any).__card;
+    const st = { ...card.hass.states };
+    const o = st["sensor.anyvac_s7"];
+    st["sensor.anyvac_s7"] = { ...o, attributes: { ...o.attributes,
+      saved_zones: [{ name: "Sofa", room: "Kitchen", repeat: 1, x1: 0, y1: 0, x2: 900, y2: 900, px: null, home_px: null }] } };
+    card.hass = { ...card.hass, states: st, services: { anyvac: { ...card.hass.services.anyvac, set_saved_zone: {}, clean_saved_zones: {} } } };
+    card._openRobotSheet(1);
+    await card.updateComplete;
+  });
+  await page.waitForTimeout(200);
+  await shadow(page, ".zone-row .sp-go").click();
+  expect((await calls(page, "edit_job")).at(-1)).toEqual({ zones: { vacuum: "vacuum.s7", names: ["Sofa"] } });
+  expect(await calls(page, "clean_saved_zones")).toEqual([]);
+  await shadow(page, ".wait-chip").nth(1).click();
+  expect((await calls(page, "edit_job")).at(-1)).toEqual({ wait: { vacuum: "vacuum.s7", minutes: 30, index: 0 } });
+});
+
+test("room rules: a held room shows the hand, the queue names the rule (docs/54 B1)", async ({ page }) => {
+  await mount(page);
+  await page.evaluate(() => {
+    const card = (window as any).__card;
+    const st = { ...card.hass.states };
+    const rules = { Bathroom: [{ entity_id: "binary_sensor.bath_door", state: "off", action: "skip", resume: true, active: true }],
+      Kitchen: [{ entity_id: "binary_sensor.kitchen_presence", state: "on", action: "stop", resume: true, active: false }] };
+    const jp = JSON.parse(JSON.stringify(st["sensor.anyvac_s8"].attributes.job_progress));
+    jp.queues["vacuum.s7"].items[1] = { ...jp.queues["vacuum.s7"].items[1], state: "blocked", reason: "rule" };
+    st["binary_sensor.bath_door"] = { entity_id: "binary_sensor.bath_door", state: "off", attributes: { friendly_name: "Bath door" } };
+    for (const id of ["s6", "s7", "s8"]) {
+      const o = st["sensor.anyvac_" + id];
+      st["sensor.anyvac_" + id] = { ...o, attributes: { ...o.attributes, room_rules: rules, job_progress: jp } };
+    }
+    card.hass = { ...card.hass, states: st };
+  });
+  await page.waitForTimeout(300);
+  const labels = await page.evaluate(() => Array.from((window as any).__card.shadowRoot.querySelectorAll(".room-label"))
+    .map((l: any) => ({ name: l.querySelector(".room-label-name")?.textContent, rule: !!l.querySelector(".room-label-rule"), title: l.title })));
+  const bath = labels.find((l) => l.name === "Bathroom")!;
+  expect(bath.rule).toBe(true);
+  expect(bath.title).toContain("Skipped while Bath door is off");
+  expect(labels.find((l) => l.name === "Kitchen")!.rule).toBe(false);
+  const s = await q(page);
+  expect(s.lanes[1].rows[1].name).toContain("held by a room rule");
 });

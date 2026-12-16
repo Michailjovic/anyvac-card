@@ -316,6 +316,10 @@ export class AnyVacCard extends LitElement {
   /** Tapped a service point on the map: confirm sending the robot there. */
   @state() private _spGo: { entity: string; name: string } | null = null;
   @state() private _spDelete: string | null = null;
+  /** docs/54 B5: naming a drawn zone to save, or renaming a saved one. */
+  @state() private _zoneSave: { idx: number; name: string; from?: string } | null = null;
+  @state() private _zoneMenu: string | null = null;
+  @state() private _zoneDelete: string | null = null;
   /** A refused edit / service point call, shown for a few seconds. */
   @state() private _notice: string | null = null;
   private _noticeTimer: number | null = null;
@@ -1925,8 +1929,42 @@ export class AnyVacCard extends LitElement {
       if (r.binary) return false;
       const p = this._carePct(r);
       return p !== null && p <= warn;
-    });
+    }) || this._batteryHealth(vac)?.state === "replace";
     return { dock: (err !== null && err !== undefined && err !== 0 && err !== "0") || tank, care };
+  }
+
+  /** docs/54 B4: the integration's `battery_health` of one robot. */
+  private _batteryHealth(vac: VacuumConfig): Record<string, any> | null {
+    const h = this._intAttrs(vac)?.battery_health;
+    return h && typeof h === "object" ? (h as Record<string, any>) : null;
+  }
+
+  /** docs/54 B4: the Battery row of the Care tab — health against the
+   *  robot's own start, cycles since measuring began. Numbers from the
+   *  integration only (docs/14). */
+  private _renderBatteryHealthRow(vac: VacuumConfig) {
+    const h = this._batteryHealth(vac);
+    if (!h) return nothing;
+    const pct = typeof h.health_pct === "number" ? Math.round(h.health_pct) : null;
+    const since = typeof h.since === "string" ? fmtDay(this.hass, new Date(h.since)) : "";
+    const cycles = typeof h.cycles === "number" ? h.cycles : 0;
+    const head = pct === null ? this._t("Learning") : this._t("Health {pct} %", { pct });
+    const tail = since ? this._t("{n} cycles since {date}", { n: cycles.toLocaleString(), date: since }) : "";
+    const low = h.state === "replace";
+    const tip = pct === null
+      ? this._t("Health compares the drain of the last cleans with the robot's first ones; it needs a few more cleans.")
+      : this._t("Battery drain of the last cleans compared with the robot's first ones.");
+    return html`
+      <div class="dock-sheet-care-row rs-bat ${low ? "low" : ""}" title=${tip}>
+        <span class="rs-care-main">
+          <span class="rs-care-line">
+            ${low ? html`<ha-icon class="rs-care-warn" icon="mdi:alert-outline"></ha-icon>` : nothing}
+            <span class="dock-sheet-care-label">${this._t("Battery")}</span>
+            <span class="dock-sheet-care-value">${[head, tail].filter(Boolean).join(" · ")}</span>
+          </span>
+          ${pct !== null ? html`<span class="rs-care-bar"><span style=${styleMap({ width: Math.min(100, pct) + "%" })}></span></span>` : nothing}
+        </span>
+      </div>`;
   }
 
   /** Small "needs attention" dot on a robot's avatar (docs/46 G1). */
@@ -2840,6 +2878,7 @@ export class AnyVacCard extends LitElement {
     const needWet = mode !== "dry";
     const out: string[] = [];
     for (const k of selKeys) {
+      if (preview.skipped?.has(k)) continue;  // held by a room rule, not without a robot
       if ((needDry && !preview.dry.has(k)) || (needWet && !preview.wet.has(k))) out.push(k);
     }
     return out;
@@ -2860,6 +2899,10 @@ export class AnyVacCard extends LitElement {
     order?: string[]; first?: Map<string, string>;
     /** docs/46 G2: minutes from start until each room's last pass is done. */
     finish?: Map<string, number>;
+    /** docs/54 B3: ± minutes and the weakest estimate in the plan. */
+    band?: number; conf?: string | null;
+    /** docs/54 B1: rooms a room rule leaves out now → why. */
+    skipped?: Map<string, Record<string, any>>;
   } | null = null;
   private _planFetchKey = "";
   /** Identity of a plan preview: everything the backend's answer depends on.
@@ -2884,7 +2927,20 @@ export class AnyVacCard extends LitElement {
     const roles = this._config.vacuums.map((v) => this._vacCleanType(v));
     // The chosen presets set passes (and so the times) of the plan.
     const presets = this._config.vacuums.map((v) => this._activePresetId(v));
-    return JSON.stringify([selKeys, mode, roles, presets, this._pinsAttr()]);
+    // docs/54 B1: a room rule that takes hold or lets go changes the plan.
+    const held = selKeys.filter((k) => this._roomRules(k).some((r) => r.active));
+    return JSON.stringify([selKeys, mode, roles, presets, this._pinsAttr(), held]);
+  }
+  /** docs/54 B3: "±N min" beside a finish time when the backend's band is
+   *  at least 2 min; a dash while some room's time is still being learned
+   *  (confidence none/low). The card computes nothing (docs/14). */
+  private _etaBand(band: unknown, conf: unknown): unknown {
+    if (conf === "none" || conf === "low") {
+      return html`<span class="eta-band eta-band--learning" title=${this._t("Time estimates are still being learned")}>±–</span>`;
+    }
+    const n = typeof band === "number" ? Math.round(band) : 0;
+    if (n < 2) return nothing;
+    return html`<span class="eta-band" title=${this._t("How far the finish time can move")}>±${n} min</span>`;
   }
   private _fetchPlan(selKeys: string[], mode: "dry" | "wet" | "both"): void {
     const key = this._planKey(selKeys, mode);
@@ -2908,6 +2964,10 @@ export class AnyVacCard extends LitElement {
           key, dry: inv(plan.dry), wet: inv(plan.wet),
           eta: typeof plan.eta_min === "number" ? plan.eta_min : null,
           unsequenced: Array.isArray(plan.unsequenced) ? plan.unsequenced : [],
+          band: typeof plan.eta_band_min === "number" ? plan.eta_band_min : undefined,
+          conf: typeof plan.confidence === "string" ? plan.confidence : null,
+          skipped: new Map(((Array.isArray(plan.skipped) ? plan.skipped : []) as Array<Record<string, any>>)
+            .map((x) => [String(x.room), x] as const)),
           ...planOrder(plan),
         };
       } catch (err) {
@@ -3770,6 +3830,7 @@ export class AnyVacCard extends LitElement {
       "command failed": "the command failed",
       "could not reach the room": "could not reach the room",
       "robot runs another clean": "the robot runs another clean",
+      rule: "held by a room rule",
     };
     return this._t(map[r] ?? (r.replace(/_/g, " ") || "blocked"));
   }
@@ -3796,8 +3857,74 @@ export class AnyVacCard extends LitElement {
   }
 
   private _roomLabel(it: Record<string, any>, names: Map<string, string>): string {
+    if (it.type === "wait") return this._waitLabel(it);
+    if (it.type === "zone") {
+      return this._t("Zone: {names}", { names: ((it.zones ?? []) as string[]).join(", ") });
+    }
     const rooms = (Array.isArray(it.rooms) && it.rooms.length ? it.rooms : [it.room]) as string[];
     return rooms.map((r) => names.get(r) ?? r).join(", ");
+  }
+
+  /** docs/54 B6: "Wait · 20 min" / "Wait for Dinner: off". */
+  private _waitLabel(it: Record<string, any>): string {
+    const until = it.until as { entity_id?: string; state?: string } | undefined;
+    if (until?.entity_id) {
+      const st = this.hass.states[until.entity_id];
+      const name = (st?.attributes?.friendly_name as string | undefined) ?? until.entity_id;
+      return this._t("Wait for {name}: {state}", { name, state: String(until.state ?? "") });
+    }
+    return this._t("Wait · {min} min", { min: Math.round(Number(it.wait_min ?? 0)) });
+  }
+
+  /** docs/54 B6: minutes left of a running wait (from the integration's
+   *  `wait_until`), null for an entity-only wait. */
+  private _waitLeftMin(it: Record<string, any>): number | null {
+    const t = it.wait_until ? Date.parse(String(it.wait_until)) : NaN;
+    return Number.isFinite(t) ? Math.max(0, Math.ceil((t - Date.now()) / 60000)) : null;
+  }
+
+  /** docs/54 B6: a wait or a zone in the queue. Tap a waiting one to remove
+   *  it; a running wait has Continue right in the row. */
+  private _renderTypedQueueRow(
+    lane: { ent: string; vac?: VacuumConfig; items: Array<Record<string, any>> },
+    it: Record<string, any>,
+    names: Map<string, string>,
+    withRobot: boolean,
+  ) {
+    const st = String(it.state ?? "queued");
+    const wait = it.type === "wait";
+    const sel = this._queueSel === it.id;
+    const color = lane.vac ? this._color(lane.vac) : "rgb(var(--avc-accent-rgb))";
+    const editable = st === "queued";
+    const icon = st === "done" ? "mdi:check" : wait ? "mdi:timer-sand" : "mdi:select-drag";
+    let right: unknown;
+    if (wait && st === "active") {
+      const left = this._waitLeftMin(it);
+      right = html`${left !== null ? html`<span>${this._t("{min} min left", { min: left })}</span>` : nothing}
+        <button class="q-retry q-continue" @click=${(e: Event) => { e.stopPropagation(); this._editJob({ end_wait: [String(it.id)] }); }}>
+          <ha-icon icon="mdi:play"></ha-icon><span>${this._t("Continue")}</span></button>`;
+    } else if (st === "active") right = html`<span>${this._t("cleaning")}</span>`;
+    else if (st === "sent") right = html`<span>${this._t("starting")}</span>`;
+    else if (st === "done") right = html`<span>${it.finish_at ? this._clockStr(it.finish_at) : ""}</span>`;
+    else right = html`<span>${it.start_at ? this._clockStr(it.start_at) : ""}</span>`;
+    return html`
+      <div class="q-item q-item--${wait ? "wait" : "zone"} ${sel ? "q-item--sel" : ""}">
+        <div class="q-row q-row--${st}" role=${editable ? "button" : nothing} tabindex=${editable ? "0" : nothing}
+          aria-expanded=${editable ? (sel ? "true" : "false") : nothing}
+          @click=${editable ? () => { this._queueSel = sel ? null : String(it.id); } : nothing}
+          @keydown=${editable ? (e: KeyboardEvent) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); this._queueSel = sel ? null : String(it.id); } } : nothing}>
+          <ha-icon class="q-lead ${st === "done" ? "q-lead--ok" : ""}" icon=${icon}
+            style=${styleMap(st === "active" || st === "sent" ? { color } : {})}></ha-icon>
+          ${withRobot ? this._vacChip(lane.ent) : nothing}
+          <span class="q-name">${this._roomLabel(it, names)}${!wait && withRobot ? html` <small>· ${this._t(it.kind === "wet" ? "wet" : "dry")}</small>` : nothing}</span>
+          <span class="q-right">${right}</span>
+        </div>
+        ${sel && editable ? html`
+          <div class="q-actions" @click=${(e: Event) => e.stopPropagation()}>
+            <button class="q-act q-act--wide q-act--err" @click=${() => this._editJob({ remove_items: [String(it.id)] })}>
+              <ha-icon icon="mdi:delete-outline"></ha-icon><span>${this._t("Remove from the queue")}</span></button>
+          </div>` : nothing}
+      </div>`;
   }
 
   /** One queue item. `withRobot` (time view) adds the robot's chip. */
@@ -3807,6 +3934,7 @@ export class AnyVacCard extends LitElement {
     names: Map<string, string>,
     withRobot: boolean,
   ) {
+    if (it.type === "wait" || it.type === "zone") return this._renderTypedQueueRow(lane, it, names, withRobot);
     const st = String(it.state ?? "queued");
     const kind = it.kind === "wet" ? "wet" : "dry";
     const color = lane.vac ? this._color(lane.vac) : "rgb(var(--avc-accent-rgb))";
@@ -3873,7 +4001,10 @@ export class AnyVacCard extends LitElement {
           ${lead}
           ${withRobot ? this._vacChip(lane.ent) : nothing}
           <span class="q-name">${this._roomLabel(it, names)}${withRobot ? html` <small>· ${this._t(kind)}</small>` : nothing}
-            ${st === "blocked" ? html`<small class="q-reason">${this._blockedReason(it.reason)}</small>` : nothing}</span>
+            ${st === "blocked" ? html`<small class="q-reason">${this._blockedReason(it.reason)}</small>` : nothing}
+            ${st === "active" && it.overrun ? html`<small class="q-reason q-reason--warn"
+              title=${this._t("Takes clearly longer than this room usually does — check for a cable, a sock or a closed door.")}>${
+              this._t("Running long · +{min} min", { min: Math.max(1, Math.round(Number(it.overrun_min ?? 0))) })}</small>` : nothing}</span>
           <span class="q-right">${right}</span>
           ${st === "active" ? html`<span class="q-bar"><span style=${styleMap({ width: Math.min(100, pct) + "%", background: color })}></span></span>` : nothing}
         </div>
@@ -4027,6 +4158,133 @@ export class AnyVacCard extends LitElement {
   private _servicePoints(vac: VacuumConfig): Array<Record<string, any>> {
     const sp = this._intAttrs(vac)?.service_points;
     return Array.isArray(sp) ? sp : [];
+  }
+
+  /** docs/54 B5: the vacuum's saved zones as the integration publishes them. */
+  private _savedZones(vac: VacuumConfig): Array<Record<string, any>> {
+    const z = this._intAttrs(vac)?.saved_zones;
+    return Array.isArray(z) ? z : [];
+  }
+
+  /** docs/54 B5: Clean-tab section — the vacuum's saved zones. */
+  private _renderZoneSection(vac: VacuumConfig, idx: number) {
+    if (!this.hass.services?.["anyvac"]?.["set_saved_zone"] || !this._intAttrs(vac)) return nothing;
+    const zones = this._savedZones(vac);
+    if (!zones.length) return nothing;
+    const busy = this._spBusy(vac);
+    const name = this._vacName(vac);
+    // docs/54 B6: during a job the zones join the robot's queue instead.
+    const clean = (names: string[]) => void (busy
+      ? this._callNoted("anyvac", "edit_job", { zones: { vacuum: vac.entity, names } })
+      : this._callNoted("anyvac", "clean_saved_zones", { entity_id: vac.entity, names }));
+    const why = this._t("Joins the end of {name}'s queue", { name });
+    return html`
+      <div class="sp-section zone-section">
+        <span class="robot-sheet-label">${this._t("Saved zones")}</span>
+        ${zones.map((z) => {
+          const key = idx + ":" + z.name;
+          const menu = this._zoneMenu === key;
+          const del = this._zoneDelete === key;
+          const passes = Number(z.repeat) > 1 ? " · " + this._t("{n}× passes", { n: Number(z.repeat) }) : "";
+          return html`
+            <div class="sp-row zone-row">
+              <ha-icon class="sp-flag" icon="mdi:select-drag"></ha-icon>
+              <span class="sp-text"><b>${z.name}</b><small>${(z.room ?? this._t("outside the rooms")) + passes}</small></span>
+              <button class="sp-go" @click=${() => clean([z.name])}
+                title=${busy ? why : this._t("Clean {zone}", { zone: z.name })}>
+                <ha-icon icon=${busy ? "mdi:playlist-plus" : "mdi:play"}></ha-icon><span>${busy ? this._t("Add to queue") : this._t("Clean")}</span></button>
+              <button class="robot-sheet-icon sp-more" aria-label=${this._t("{zone} — rename or delete", { zone: z.name })} aria-expanded=${menu ? "true" : "false"}
+                @click=${() => { this._zoneMenu = menu ? null : key; this._zoneDelete = null; }}><ha-icon icon="mdi:dots-vertical"></ha-icon></button>
+            </div>
+            ${menu ? html`
+              <div class="sp-menu">
+                <button class="mtbtn" @click=${() => { this._zoneMenu = null; this._robotSheet = null; this._robotSheetTab = null; this._zoneSave = { idx, name: z.name, from: z.name }; }}>
+                  <ha-icon icon="mdi:pencil-outline"></ha-icon><span>${this._t("Rename")}</span></button>
+                <button class="mtbtn sp-del" @click=${() => {
+                  if (!del) { this._zoneDelete = key; return; }
+                  this._zoneMenu = null; this._zoneDelete = null;
+                  void this._callNoted("anyvac", "remove_saved_zone", { entity_id: vac.entity, name: z.name });
+                }}><ha-icon icon="mdi:delete-outline"></ha-icon><span>${del ? this._t("Tap again to delete") : this._t("Delete")}</span></button>
+              </div>` : nothing}`;
+        })}
+        ${zones.length > 1 ? html`<button class="sp-add zone-all" title=${busy ? why : ""}
+            @click=${() => clean(zones.slice(0, 5).map((z) => String(z.name)))}>
+          <ha-icon icon=${busy ? "mdi:playlist-plus" : "mdi:play"}></ha-icon><span>${busy
+            ? this._t("Add all to queue")
+            : zones.length > 5 ? this._t("Clean the first 5") : this._t("Clean all")}</span></button>` : nothing}
+      </div>`;
+  }
+
+  /** docs/54 B6: during a job, a wait before the robot's next item. */
+  private _renderWaitChips(vac: VacuumConfig) {
+    if (!this.hass.services?.["anyvac"]?.["edit_job"] || !this._spBusy(vac)) return nothing;
+    const jp = this._jobProgress();
+    const q = (jp?.queues ?? {})[vac.entity];
+    if (q?.mode === "batch") return nothing;
+    return html`
+      <div class="sp-section wait-section">
+        <span class="robot-sheet-label">${this._t("Wait before the next room")}</span>
+        <div class="wait-chips">
+          ${[15, 30, 60].map((m) => html`<button class="mtbtn wait-chip"
+            @click=${() => void this._callNoted("anyvac", "edit_job", { wait: { vacuum: vac.entity, minutes: m, index: 0 } })}>
+            <ha-icon icon="mdi:timer-sand"></ha-icon><span>${this._t("{min} min", { min: m })}</span></button>`)}
+        </div>
+      </div>`;
+  }
+
+  /** docs/54 B5: "Save" beside a drawn zone — opens the naming bar. */
+  private _startZoneSave(vac: VacuumConfig): void {
+    const idx = this._config.vacuums.indexOf(vac);
+    if (idx < 0 || !this._zonePending?.[vac.entity]) return;
+    const n = this._savedZones(vac).length;
+    this._zoneSave = { idx, name: n ? "" : this._t("Zone") };
+  }
+
+  private async _saveZone(): Promise<void> {
+    const s = this._zoneSave;
+    if (!s) return;
+    const vac = this._config.vacuums[s.idx];
+    const name = s.name.trim();
+    if (!vac || !name) return;
+    const data: Record<string, unknown> = { entity_id: vac.entity, name };
+    if (s.from) {
+      data.from_name = s.from;
+    } else {
+      const z = this._zonePending?.[vac.entity];
+      if (!z) return;
+      const ca = vac.clean_action as Partial<NativeAutoCleanAction> | undefined;
+      data.repeat = ca?.repeat ?? 1;
+      if (z.frame === "home") Object.assign(data, { frame: "home", x1_home_px: z.x1, y1_home_px: z.y1, x2_home_px: z.x2, y2_home_px: z.y2 });
+      else Object.assign(data, { x1_pct: z.x1, y1_pct: z.y1, x2_pct: z.x2, y2_pct: z.y2 });
+    }
+    if (!(await this._callNoted("anyvac", "set_saved_zone", data))) return;
+    this._zoneSave = null;
+    if (!s.from) this._cancelZone();
+  }
+
+  /** docs/54 B5: the naming bar of a zone being saved / renamed. */
+  private _renderZoneSaveBar() {
+    const s = this._zoneSave;
+    if (!s) return nothing;
+    const vac = this._config.vacuums[s.idx];
+    if (!vac) return nothing;
+    const title = s.from ? this._t("Rename {zone}", { zone: s.from }) : this._t("Save zone");
+    return html`
+      <div class="sp-bar zone-bar" role="dialog" aria-label=${title} @keydown=${(e: KeyboardEvent) => { if (e.key === "Escape") this._zoneSave = null; }}>
+        <div class="sp-bar-head">${this._vacChip(vac.entity)}<b>${title}</b></div>
+        ${this._renderNotice()}
+        ${s.from ? nothing : html`<span class="sp-bar-hint"><ha-icon icon="mdi:select-drag"></ha-icon>${this._t("The zone stays where you drew it — {name} can clean it again from its sheet.", { name: this._vacName(vac) })}</span>`}
+        <label class="sp-name"><span>${this._t("Name")}</span>
+          <input class="sp-name-input zone-name-input" maxlength="40" .value=${s.name}
+            @input=${(e: Event) => { this._zoneSave = { ...s, name: (e.target as HTMLInputElement).value }; }}
+            @keydown=${(e: KeyboardEvent) => { if (e.key === "Enter") void this._saveZone(); }}></label>
+        <div class="sp-bar-btns">
+          <span class="sp-bar-gap"></span>
+          <button class="mtbtn" @click=${() => { this._zoneSave = null; }}><span>${this._t("Cancel")}</span></button>
+          <button class="action-btn dock-run sp-save" ?disabled=${!s.name.trim()} @click=${() => void this._saveZone()}>
+            <span>${this._t("Save")}</span></button>
+        </div>
+      </div>`;
   }
 
   /** Rooms this vacuum still has in the running job — the backend refuses a
@@ -4270,7 +4528,7 @@ export class AnyVacCard extends LitElement {
           <div class="plan-foot">
             ${this._renderQueueAddBtn()}
             <span class="plan-sum">
-              <b>${jp.finish_at ? this._t("Done around {time}", { time: this._clockStr(jp.finish_at) }) : this._t("Cleaning")}</b>
+              <b>${jp.finish_at ? this._t(jp.open_wait ? "Done not before {time}" : "Done around {time}", { time: this._clockStr(jp.finish_at) }) : this._t("Cleaning")}${jp.finish_at ? this._etaBand(jp.finish_band_min, jp.confidence) : nothing}</b>
               <small>${left !== null ? this._t("~{min} min left", { min: left }) : ""}</small>
             </span>
             ${holdBtn("plan-cancel", "mdi:stop", this._t("Cancel · hold"), true, () => void this._call("anyvac", "cancel", {}))}
@@ -4301,7 +4559,7 @@ export class AnyVacCard extends LitElement {
           </div>
           <div class="plan-foot">
             <span class="plan-sum">
-              <b>${jp.finish_at ? this._t("Done around {time}", { time: this._clockStr(jp.finish_at) }) : this._t("Cleaning")}</b>
+              <b>${jp.finish_at ? this._t(jp.open_wait ? "Done not before {time}" : "Done around {time}", { time: this._clockStr(jp.finish_at) }) : this._t("Cleaning")}${jp.finish_at ? this._etaBand(jp.finish_band_min, jp.confidence) : nothing}</b>
               <small>${left !== null ? this._t("~{min} min left", { min: left }) : ""}</small>
             </span>
             ${holdBtn("plan-cancel", "mdi:stop", this._t("Cancel · hold"), true, () => void this._call("anyvac", "cancel", {}))}
@@ -4348,18 +4606,20 @@ export class AnyVacCard extends LitElement {
               <span class="plan-name">${names.get(k) ?? k}</span>
               ${unassigned.has(k) ? html`<ha-icon class="dock-unassigned" icon="mdi:robot-off"
                 title=${this._t("No available robot for this room's {mode} pass — check that a vacuum is configured with the right role and knows this room.", { mode: this._t(mode) })}></ha-icon>` : nothing}
+              ${pv?.skipped?.has(k) ? html`<ha-icon class="dock-rule" icon="mdi:hand-back-left"
+                title=${this._ruleText(pv.skipped.get(k)!)}></ha-icon>` : nothing}
               ${unsequenced.has(k) ? html`<ha-icon class="dock-unseq" icon="mdi:sort-variant-off"
                 title=${this._t("No cleaning order set for this room — the time estimate may be off. Set the order in the card editor's Global tab.")}></ha-icon>` : nothing}
               <span class="dock-avatars">
                 ${mode !== "wet" ? this._vacChip(dryOf.get(k), pinTap(k, "dry", dryOf.get(k))) : nothing}
                 ${mode !== "dry" ? this._vacChip(wetOf.get(k), pinTap(k, "wet", wetOf.get(k))) : nothing}
               </span>
-              <span class="plan-when">${at(fin?.get(k))}</span>
+              <span class="plan-when">${pv?.skipped?.has(k) ? this._t("skipped") : at(fin?.get(k))}</span>
             </div>`)}
         </div>
         <div class="plan-foot">
           <span class="plan-sum">
-            <b>${eta !== null ? this._t("Done around {time}", { time: at(eta) }) : this._t("Whole plan")}</b>
+            <b>${eta !== null ? this._t("Done around {time}", { time: at(eta) }) : this._t("Whole plan")}${eta !== null ? this._etaBand(pv?.band, pv?.conf) : nothing}</b>
             <small>${[how, eta !== null ? "~" + this._timeStr(eta).replace(/^~/, "") : ""].filter(Boolean).join(" · ")}</small>
           </span>
           ${holdBtn("", "mdi:play", this._t("Start · hold"), runKeys.length > 0, () => this._runOrchestrated(runKeys, this._planMode))}
@@ -4608,6 +4868,7 @@ export class AnyVacCard extends LitElement {
                   </button>` : nothing}
               </div>`;
           })}
+          ${this._renderBatteryHealthRow(vac)}
         </div>
         <span class="rs-note">Worst first · marked at ${warn} % or less</span>
       </div>
@@ -5703,6 +5964,8 @@ export class AnyVacCard extends LitElement {
           ? html`<div>${this._t("Clean this zone? Drag the box or its corners to adjust.")}</div>
               <div class="calib-actions">
                 <button class="mtbtn on" @click=${() => this._confirmZone(vac)}>${this._t("Clean zone")}</button>
+                ${this.hass.services?.["anyvac"]?.["set_saved_zone"] ? html`<button class="mtbtn zone-save" @click=${() => this._startZoneSave(vac)}>
+                  <ha-icon icon="mdi:content-save-outline"></ha-icon><span>${this._t("Save")}</span></button>` : nothing}
                 <button class="mtbtn" @click=${() => this._cancelZone()}>${this._t("Cancel")}</button>
               </div>`
           : html`${this._t("Drag a rectangle on the map to set a cleaning zone.")}`}
@@ -11464,14 +11727,35 @@ export class AnyVacCard extends LitElement {
    *  chip. Name/icon collapse via container queries when the room is too
    *  narrow ON SCREEN — which on a quarter-turned map is the room's LOCAL
    *  height, hence the `--q` variant querying height instead of width. */
+  /** docs/54 B1: the integration's rules of a room (`room_rules`), each with
+   *  `active` — read from any vacuum's sensor (the table is the same). */
+  private _roomRules(roomKey: string): Array<Record<string, any>> {
+    for (const v of this._config.vacuums) {
+      const t = this._intAttrs(v)?.room_rules;
+      if (t && typeof t === "object") return ((t as Record<string, any>)[roomKey] ?? []) as Array<Record<string, any>>;
+    }
+    return [];
+  }
+
+  private _ruleText(r: Record<string, any>): string {
+    const ent = String(r.entity_id ?? "");
+    const name = (this.hass.states[ent]?.attributes?.friendly_name as string | undefined) ?? ent;
+    return this._t(r.action === "stop" ? "Stops while {name} is {state}" : "Skipped while {name} is {state}", { name, state: String(r.state ?? "") });
+  }
+
   private _renderRoomLabel(room: RoomConfig, vac: VacuumConfig, anchor: string, vacs?: VacuumConfig[]) {
     const dots = this._roomAgeDotColors(room, vac, vacs);
     const q = this._mapRotationDeg() % 180 !== 0;
     const nameless = anchor === "none";
-    if (nameless && !dots.length) return nothing;
-    const tip = dots.map((d) => (d.kind === "any" ? "" : d.kind + " ") + this._ageBadgeStr(d.days)).join(" · ");
+    const held = this._roomRules(room.key).filter((r) => r.active);
+    if (nameless && !dots.length && !held.length) return nothing;
+    const tip = [
+      ...held.map((r) => this._ruleText(r)),
+      ...dots.map((d) => (d.kind === "any" ? "" : d.kind + " ") + this._ageBadgeStr(d.days)),
+    ].join(" · ");
     return html`
       <span class="room-label ${q ? "room-label--q" : ""} ${nameless ? "room-label--dots" : ""}" title=${tip}>
+        ${held.length ? html`<ha-icon class="room-label-rule" icon="mdi:hand-back-left"></ha-icon>` : nothing}
         ${!nameless && !this._config.room_icon_hidden && room.icon ? html`<ha-icon icon=${room.icon}></ha-icon>` : nothing}
         ${!nameless ? html`<span class="room-label-name">${room.name ?? room.key}</span>` : nothing}
         ${dots.length ? html`<span class="room-label-dots">${dots.map((d) => html`<span class="room-label-dot" style=${styleMap({ background: d.color })}></span>`)}</span>` : nothing}
@@ -11607,6 +11891,10 @@ export class AnyVacCard extends LitElement {
               ${dryEnt ? this._vacChip(dryEnt, pinTap("dry", dryEnt)) : nothing}
               ${wetEnt ? this._vacChip(wetEnt, pinTap("wet", wetEnt)) : nothing}
             </div>` : nothing}
+          ${this._roomRules(room.key).map((r) => html`
+            <div class="room-inspect-rule ${r.active ? "room-inspect-rule--on" : ""}">
+              <ha-icon icon=${r.active ? "mdi:hand-back-left" : "mdi:hand-back-left-outline"}></ha-icon><span>${this._ruleText(r)}</span>
+            </div>`)}
         </div>
       </div>
     `;
@@ -11988,6 +12276,10 @@ export class AnyVacCard extends LitElement {
             <ha-icon icon=${icon} style=${styleMap({ color })}></ha-icon>
             <span>${label}</span>
           </button>
+          ${zone && this.hass.services?.["anyvac"]?.["set_saved_zone"] ? html`
+            <button class="mtbtn zone-save" title=${this._t("Save this zone")} aria-label=${this._t("Save this zone")}
+              @click=${(e: Event) => { e.stopPropagation(); this._startZoneSave(vac); }}>
+              <ha-icon icon="mdi:content-save-outline"></ha-icon></button>` : nothing}
         </div>
       `;
     }
@@ -12178,7 +12470,7 @@ export class AnyVacCard extends LitElement {
             <b>${done}/${jp.rooms_total ?? 0}</b>
           </span>
           <span class="hero-text">
-            <span class="hero-title">${this._t("Cleaning · done around {time}", { time: this._clockStr(jp.finish_at) })}</span>
+            <span class="hero-title">${this._t(jp.open_wait ? "Cleaning · done not before {time}" : "Cleaning · done around {time}", { time: this._clockStr(jp.finish_at) })}${this._etaBand(jp.finish_band_min, jp.confidence)}</span>
             <span class="hero-sub">${this._t("{n} min left", { n: left })}${who.length ? " · " + who.join(" · ") : ""}</span>
           </span>
         </div>`;
@@ -12219,7 +12511,7 @@ export class AnyVacCard extends LitElement {
     // has something to show (no dock → no Dock tab, e.g. S6); the sheet always
     // opens on Clean and a dot marks the tab that needs a look.
     const hasDockTab = this._dockCaps(vac).hasDock;
-    const hasCareTab = this._careItems(vac).some((r) => !r.binary);
+    const hasCareTab = this._careItems(vac).some((r) => !r.binary) || !!this._batteryHealth(vac);
     const attn = this._vacAttention(vac);
     let tab: RobotSheetTab = this._robotSheetTab?.idx === idx ? this._robotSheetTab.tab : "clean";
     if ((tab === "dock" && !hasDockTab) || (tab === "care" && !hasCareTab)) tab = "clean";
@@ -12238,6 +12530,8 @@ export class AnyVacCard extends LitElement {
       </div>
       ${this._renderActions(vac, idx)}
       ${this._renderSpSection(vac, idx)}
+      ${this._renderZoneSection(vac, idx)}
+      ${this._renderWaitChips(vac)}
       <div class="robot-sheet-foot">
         <button class="mtbtn" @click=${() => this._dock(vac)}><ha-icon icon="mdi:home-import-outline"></ha-icon><span>${this._t("Send to dock")}</span></button>
       </div>`;
@@ -12656,7 +12950,7 @@ export class AnyVacCard extends LitElement {
             return html`<div class="avc-region avc-region--${name}" style=${styleMap(regionStyles(pl))}>${tpl}</div>`;
           })}
         </div>
-        ${this._renderRobotSheet()}${this._renderQueueSheet()}${this._renderSpBar()}${this._renderSpGoBar()}${this._renderVeNotice()}
+        ${this._renderRobotSheet()}${this._renderQueueSheet()}${this._renderSpBar()}${this._renderZoneSaveBar()}${this._renderSpGoBar()}${this._renderVeNotice()}
       </ha-card>
     `;
   }
@@ -12692,7 +12986,7 @@ export class AnyVacCard extends LitElement {
                 ${this._renderMapTools(this._config.vacuums[i])}
                 ${this._renderStatusCard(this._config.vacuums[i], i)}
               `)}
-        ${this._renderRobotSheet()}${this._renderQueueSheet()}${this._renderSpBar()}${this._renderSpGoBar()}${this._renderVeNotice()}
+        ${this._renderRobotSheet()}${this._renderQueueSheet()}${this._renderSpBar()}${this._renderZoneSaveBar()}${this._renderSpGoBar()}${this._renderVeNotice()}
       </ha-card>
     `;
   }
@@ -13157,6 +13451,7 @@ export class AnyVacCard extends LitElement {
     /* Sequence hint (docs/19 follow-up, TODO #2) — amber, not red: it's a
        heads-up about ETA accuracy, not an error blocking the clean. */
     .dock-unseq { --mdc-icon-size: 13px; color: rgb(var(--avc-hint-rgb)); flex-shrink: 0; margin: 0 2px; }
+    .dock-rule { --mdc-icon-size: 13px; color: rgb(255, 196, 0); flex-shrink: 0; margin: 0 2px; }
     .dock-unassigned { --mdc-icon-size: 13px; color: rgb(var(--avc-err-rgb)); flex-shrink: 0; margin: 0 2px; }
     /* 2026-07-25 field feedback: the trailing warning icons + ages + avatars
      * used to be flat siblings of .dock-ric/.dock-name in the row's own
@@ -14003,6 +14298,10 @@ export class AnyVacCard extends LitElement {
     .room-label ha-icon { --mdc-icon-size: 14px; color: rgba(255, 255, 255, 0.72); flex-shrink: 0; }
     .room-label-name { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
     .room-label-dots { display: inline-flex; gap: 3px; flex-shrink: 0; }
+    .room-label .room-label-rule { color: rgb(255, 196, 0); }
+    .room-inspect-rule { display: flex; align-items: center; gap: 6px; font-size: 12px; opacity: 0.75; margin-top: 4px; }
+    .room-inspect-rule ha-icon { --mdc-icon-size: 14px; }
+    .room-inspect-rule--on { opacity: 1; color: rgb(255, 196, 0); }
     .room-label-dot { width: 7px; height: 7px; border-radius: 50%; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35); }
     .room-label--dots { padding: 4px 6px; }
     .avc-rot .room-overlay > .room-label { transform: rotate(calc(-1 * var(--map-rot))); }
@@ -14039,6 +14338,18 @@ export class AnyVacCard extends LitElement {
     .hero-ring svg { position: absolute; inset: 0; }
     .hero-ring b { position: relative; font-size: var(--avc-fs-xs); font-variant-numeric: tabular-nums; }
     .hero-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+    .eta-band {
+      margin-left: 6px;
+      font-weight: 500;
+      font-size: 0.85em;
+      opacity: 0.7;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .eta-band--learning {
+      cursor: help;
+      text-decoration: underline dotted;
+    }
     .hero-title { font-size: var(--avc-fs-l); font-weight: 600; white-space: nowrap; }
     .hero-sub {
       font-size: var(--avc-fs-s); color: rgba(var(--avc-ink-rgb), 0.62);
@@ -14311,6 +14622,7 @@ export class AnyVacCard extends LitElement {
     .q-row--active .q-name { font-weight: 600; }
     .q-row--blocked { background: rgba(var(--avc-err-rgb), 0.09); }
     small.q-reason { display: block; white-space: normal; color: rgb(var(--avc-err-rgb)); }
+    small.q-reason--warn { color: rgb(var(--avc-warn-rgb)); }
     .q-right {
       display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; font-variant-numeric: tabular-nums;
       font-size: var(--avc-fs-s); color: rgba(var(--avc-ink-rgb), 0.62); --mdc-icon-size: 14px;
@@ -14373,6 +14685,9 @@ export class AnyVacCard extends LitElement {
     .avc-notice-x { border: none; background: none; color: inherit; cursor: pointer; padding: 2px; display: flex; }
     /* ── service points (docs/52 §5 item 7) ─────────────────────────────── */
     .sp-section { display: flex; flex-direction: column; gap: 8px; }
+    .actions .zone-save { flex: 0 0 auto; align-self: stretch; }
+    .wait-chips { display: flex; gap: 8px; flex-wrap: wrap; }
+    .q-continue { margin-left: 8px; }
     .sp-row {
       display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 12px;
       border-radius: var(--avc-r-m); background: rgba(var(--avc-ink-rgb), 0.05);

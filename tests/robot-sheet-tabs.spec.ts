@@ -14,15 +14,15 @@ import { test, expect, type Page } from "@playwright/test";
 
 const FLOOR = "/tests/harness/_floor.webp";
 
-interface Opts { w?: number; h?: number; warn?: number; dirtyTank?: boolean; filterH?: number; dockErr?: boolean }
+interface Opts { w?: number; h?: number; warn?: number; dirtyTank?: boolean; filterH?: number; dockErr?: boolean; battery?: Record<string, unknown>; zones?: Record<string, unknown[]> }
 
 async function mount(page: Page, o: Opts = {}): Promise<void> {
-  const { w = 1270, h = 714, warn, dirtyTank = false, filterH = 12, dockErr = false } = o;
+  const { w = 1270, h = 714, warn, dirtyTank = false, filterH = 12, dockErr = false, battery = {}, zones = {} } = o;
   await page.setViewportSize({ width: w, height: h });
   await page.goto("/tests/harness/mock-ha.html");
   await page.waitForFunction(() => (window as any).__mockHaReady === true);
   await page.evaluate(async () => { await customElements.whenDefined("anyvac-card"); });
-  await page.evaluate(({ w, h, warn, dirtyTank, filterH, dockErr, FLOOR }) => {
+  await page.evaluate(({ w, h, warn, dirtyTank, filterH, dockErr, battery, zones, FLOOR }) => {
     const win = window as any;
     win.__calls = [];
     const card = document.createElement("anyvac-card") as any;
@@ -50,7 +50,9 @@ async function mount(page: Page, o: Opts = {}): Promise<void> {
       ent("vacuum." + id, "docked", { battery_level: 90 });
       const err = dockErr && id === "s8";
       ent("sensor.anyvac_" + id, "0", { schema_version: 2, dock_status: {
-        features: features[id], dock_error_status: err ? 38 : 0, dock_error: err ? "water_empty" : null } });
+        features: features[id], dock_error_status: err ? 38 : 0, dock_error: err ? "water_empty" : null },
+        ...(battery[id] ? { battery_health: battery[id] } : {}),
+        ...(zones[id] ? { saved_zones: zones[id] } : {}) });
     }
     // Registry: S6 has its own body consumables, S7 none, S8 body + dock parts.
     const entities: Record<string, unknown> = {};
@@ -70,12 +72,13 @@ async function mount(page: Page, o: Opts = {}): Promise<void> {
     reg("sensor.s8_dock_brush", "d_s8_dock", "cleaning_brush_time_left"); ent("sensor.s8_dock_brush", "212", { unit_of_measurement: "h" });
     reg("binary_sensor.s8_dirty_box", "d_s8_dock", "dirty_box_full"); ent("binary_sensor.s8_dirty_box", dirtyTank ? "on" : "off");
     card.hass = { states: st, entities, devices, localize: (k: string) => k, language: "en",
+      services: { anyvac: { set_saved_zone: {}, clean_saved_zones: {}, remove_saved_zone: {} } },
       callService: async (d: string, s: string, data: unknown) => { win.__calls.push([d, s, data]); }, callWS: async () => ({}) };
     win.__mockHa.cardWrap.style.width = w + "px";
     win.__mockHa.cardWrap.style.height = h + "px";
     win.__mockHa.cardWrap.appendChild(card);
     win.__card = card;
-  }, { w, h, warn, dirtyTank, filterH, dockErr, FLOOR });
+  }, { w, h, warn, dirtyTank, filterH, dockErr, battery, zones, FLOOR });
   await page.waitForFunction(() => (window as any).__card?._mapAR > 1);
   await page.waitForTimeout(400);
 }
@@ -221,4 +224,79 @@ test("every tab stays on the K8 type and corner scale", async ({ page }) => {
     });
     expect(off, tab).toEqual([]);
   }
+});
+
+test("Care shows the battery's health from the integration (docs/54 B4)", async ({ page }) => {
+  await mount(page, {
+    filterH: 120,
+    battery: {
+      s7: { cycles: 12.3, since: "2026-11-26T08:00:00+00:00", health_pct: 96.6, state: "ok" },
+      s6: { cycles: 4, since: "2026-11-26T08:00:00+00:00", health_pct: null, state: "learning" },
+      s8: { cycles: 40, since: "2026-11-26T08:00:00+00:00", health_pct: 64, state: "replace" },
+    },
+  });
+  // S7 has no consumables of its own: the battery alone makes the Care tab.
+  await openSheet(page, 1, "care");
+  const s7 = (await sheet(page))!;
+  expect(s7.tabs).toEqual(["Clean", "Dock", "Care*"]);
+  expect(s7.care).toHaveLength(1);
+  expect(s7.care[0]).toMatch(/^Battery Health 97 % · 12\.3 cycles since \S+$/);
+  await openSheet(page, 0, "care");
+  expect((await sheet(page))!.care.at(-1)).toMatch(/^Battery Learning · 4 cycles since/);
+  // A worn-out battery marks the row and the robot.
+  await openSheet(page, 2, "care");
+  const s8 = (await sheet(page))!;
+  expect(s8.care.at(-1)).toMatch(/^Battery Health 64 %.* LOW$/);
+  expect(s8.tabs).toEqual(["Clean", "Dock", "Care*!"]);
+});
+
+test("saved zones: listed per robot, cleaned, renamed, saved from a drawn zone (docs/54 B5)", async ({ page }) => {
+  const zone = (name: string, room: string, repeat = 1) => ({ name, room, repeat, x1: 0, y1: 0, x2: 900, y2: 900, px: null, home_px: null });
+  await mount(page, { zones: { s6: [zone("Sofa", "Living", 2), zone("Desk", "Office")] } });
+  await openSheet(page, 0);
+  const rows = await page.evaluate(() => Array.from((window as any).__card.shadowRoot.querySelectorAll(".zone-row .sp-text"))
+    .map((r: any) => r.textContent.replace(/\s+/g, " ").trim()));
+  expect(rows).toEqual(["SofaLiving · 2× passes", "DeskOffice"]);
+  const calls = () => page.evaluate(() => (window as any).__calls.filter((c: any) => c[0] === "anyvac" && c[1] !== "plan"));
+  await page.evaluate(async () => {
+    const c = (window as any).__card;
+    (c.shadowRoot.querySelector(".zone-row .sp-go") as HTMLElement).click();
+    (c.shadowRoot.querySelector(".zone-all") as HTMLElement).click();
+    await c.updateComplete;
+  });
+  expect(await calls()).toEqual([
+    ["anyvac", "clean_saved_zones", { entity_id: "vacuum.s6", names: ["Sofa"] }],
+    ["anyvac", "clean_saved_zones", { entity_id: "vacuum.s6", names: ["Sofa", "Desk"] }],
+  ]);
+  // Rename through the menu and the naming bar.
+  await page.evaluate(async () => {
+    const c = (window as any).__card;
+    (c.shadowRoot.querySelector(".zone-row .sp-more") as HTMLElement).click();
+    await c.updateComplete;
+    (c.shadowRoot.querySelector(".zone-section .sp-menu .mtbtn") as HTMLElement).click();
+    await c.updateComplete;
+    const inp = c.shadowRoot.querySelector(".zone-name-input") as HTMLInputElement;
+    inp.value = "Under the sofa";
+    inp.dispatchEvent(new Event("input"));
+    await c.updateComplete;
+    (c.shadowRoot.querySelector(".zone-bar .sp-save") as HTMLElement).click();
+    await new Promise((r) => setTimeout(r, 50));
+  });
+  expect((await calls()).at(-1)).toEqual(["anyvac", "set_saved_zone", { entity_id: "vacuum.s6", name: "Under the sofa", from_name: "Sofa" }]);
+  // A drawn zone saved with a name: its corners and the robot's passes go with it.
+  await page.evaluate(async () => {
+    const c = (window as any).__card;
+    c._zonePending = { "vacuum.s6": { x1: 10, y1: 20, x2: 30, y2: 40 } };
+    c._startZoneSave(c._config.vacuums[0]);
+    await c.updateComplete;
+    const inp = c.shadowRoot.querySelector(".zone-name-input") as HTMLInputElement;
+    inp.value = "Hallway rug";
+    inp.dispatchEvent(new Event("input"));
+    await c.updateComplete;
+    (c.shadowRoot.querySelector(".zone-bar .sp-save") as HTMLElement).click();
+    await new Promise((r) => setTimeout(r, 50));
+  });
+  expect((await calls()).at(-1)).toEqual(["anyvac", "set_saved_zone",
+    { entity_id: "vacuum.s6", name: "Hallway rug", repeat: 1, x1_pct: 10, y1_pct: 20, x2_pct: 30, y2_pct: 40 }]);
+  expect(await page.evaluate(() => (window as any).__card._zonePending)).toBeNull();
 });

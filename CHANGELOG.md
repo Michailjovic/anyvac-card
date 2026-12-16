@@ -4,6 +4,81 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.76.0
+
+Pairs with integration 1.76.0 (docs/54 B1).
+
+- **Room rules.** Editor → Global → "Room rules": list of the integration's
+  rules (a hand marks the ones holding a room now) with delete, and a form to
+  add one (room, entity, state, skip/stop, resume) — written with
+  `anyvac.set_room_rule`, no card config.
+- On the map a room held by a rule shows a hand in its label (tooltip: why);
+  hold-to-inspect lists the room's rules. The plan column marks a room the
+  plan left out ("skipped", hand + reason) instead of calling it a room
+  without a robot. A pass held during a job reads "held by a room rule" and
+  has Retry like any blocked one. The plan is fetched again when a rule takes
+  hold or lets go. Czech included.
+- Tests: 1 new Playwright case (`queue.spec.ts`).
+
+## 1.75.0
+
+Pairs with integration 1.75.0 (docs/54 B6).
+
+- **Waits and zones in the queue.** "Wait · 20 min" / "Wait for Dinner: off"
+  rows with the minutes left and Continue; "Zone: Sofa, Rug" rows. A waiting
+  one can be removed from its row. With a wait on an entity alone the finish
+  reads "done not before …".
+- **Robot sheet during a job:** saved zones show "Add to queue" (they join
+  the robot's queue) instead of a greyed Clean, and "Wait before the next
+  room" offers 15 / 30 / 60 min. Czech included.
+- Tests: 2 new Playwright cases (`queue.spec.ts`).
+
+## 1.74.0
+
+Pairs with integration 1.74.0 (docs/54 B5).
+
+- **Saved zones.** A drawn zone has a Save button next to "Clean zone"
+  (and in the per-vacuum tools panel): a bar asks for the name and the zone is
+  saved with the vacuum's passes. The robot sheet's Clean tab lists the saved
+  zones (room, passes) with Clean, ⋮ rename / delete and Clean all (up to 5);
+  Clean is greyed out with the reason while the robot still has rooms in the
+  job. Czech included.
+- Tests: 1 new Playwright case (`robot-sheet-tabs.spec.ts`).
+
+## 1.73.0
+
+Pairs with integration 1.73.0 (docs/54 B4).
+
+- **Battery row in the robot sheet's Care tab:** health in % against the
+  robot's own first cleans (bar), cycles since measuring began, or
+  "Learning" until there is something to compare. A battery the integration
+  marks `replace` is shown in red and puts the attention dot on the robot.
+  The battery alone gives a robot a Care tab (S7 without own consumables).
+  Czech included.
+- Tests: 1 new Playwright case (`robot-sheet-tabs.spec.ts`).
+
+## 1.72.0
+
+Pairs with integration 1.72.0 (docs/54 B3).
+
+- **"±N min" beside the finish time.** The hero, the plan column and the
+  queue footer show the integration's band next to "Done around …" when it is
+  at least 2 minutes. While some room's time is still being learned
+  (confidence none/low) a dotted "±–" with the hint "Time estimates are still
+  being learned" stands there instead. The card computes nothing itself
+  (docs/14). Czech included.
+- Tests: 1 new Playwright case (`queue.spec.ts`).
+
+## 1.71.0
+
+Pairs with integration 1.71.0 (docs/54 B2).
+
+- **A room running long says so in the queue.** When the integration reports
+  that the room under way takes clearly longer than learned, its row shows
+  "Running long · +N min" in amber (with a hint to look for a cable, a sock
+  or a closed door). Czech included.
+- Tests: 1 new Playwright case (`queue.spec.ts`).
+
 ## 1.70.0
 
 Pairs with integration 1.70.0 (docs/54 part A). Card 1.68–1.69 were not

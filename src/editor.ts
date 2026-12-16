@@ -96,6 +96,8 @@ export class AnyVacCardEditor extends LitElement {
 
   // ── Navigation state ──────────────────────────────────────────────────────
   @state() private _tab: ActiveTab = "vacuums";
+  /** docs/54 B1: the room rule being added in the Global tab. */
+  @state() private _ruleDraft: { room: string; entity_id: string; state: string; action: "skip" | "stop"; resume: boolean } | null = null;
   @state() private _dragRoom: { vac: number; idx: number } | null = null;
   // Accordion open state — always create new instances to trigger Lit reactivity
   /** docs/44 F6: at most one vacuum expanded (null = all collapsed). */
@@ -1777,6 +1779,58 @@ export class AnyVacCardEditor extends LitElement {
     `;
   }
 
+  /** docs/54 B1: the integration's room rules — read from the sensor, written
+   *  with `anyvac.set_room_rule` / `remove_room_rule` (no card config). */
+  private _renderRoomRules() {
+    if (!(this.hass as any)?.services?.anyvac?.set_room_rule) return nothing;
+    const sensors = (this._config.vacuums ?? []).map((v) => this._intEntityFor(v)).filter(Boolean) as string[];
+    if (!sensors.length) return nothing;
+    const attrs = this.hass.states[sensors[0]]?.attributes ?? {};
+    const table = (attrs.room_rules ?? {}) as Record<string, Array<Record<string, any>>>;
+    const rooms = [...new Set(sensors.flatMap((ie) =>
+      ((this.hass.states[ie]?.attributes?.rooms ?? []) as Array<Record<string, any>>).map((r) => String(r.name ?? "")).filter(Boolean)))].sort();
+    const call = async (svc: string, data: Record<string, unknown>) => {
+      try { await (this.hass as any).callService("anyvac", svc, data); }
+      catch (err) { console.warn(`[anyvac-card] ${svc} failed:`, err); }
+    };
+    const name = (ent: string) => (this.hass.states[ent]?.attributes?.friendly_name as string | undefined) ?? ent;
+    const d = this._ruleDraft;
+    const rows = Object.entries(table).flatMap(([room, rules]) => rules.map((r) => ({ room, ...r }) as Record<string, any>));
+    return html`
+      <div class="section-title">Room rules</div>
+      ${this._hint("Skip a room while an entity is in a state — a closed door, someone in the room.",
+        "Holds for every vacuum and for any clean started anywhere (card, automation, voice). Skip holds the room's waiting passes; Stop also leaves the one under way. With Resume the room comes back into the running job when the rule lets go.")}
+      <div class="rule-list">
+        ${rows.length ? rows.map((r) => html`
+          <div class="rule-row ${r.active ? "rule-row--on" : ""}">
+            <ha-icon icon=${r.active ? "mdi:hand-back-left" : "mdi:hand-back-left-outline"}></ha-icon>
+            <span class="rule-text"><b>${r.room}</b> — ${r.action === "stop" ? "stop" : "skip"} while ${name(String(r.entity_id))} is “${r.state}”${r.resume ? "" : " · no resume"}</span>
+            <button class="icon-btn rule-del" title="Delete rule" @click=${() => void call("remove_room_rule", { room: r.room, entity_id: r.entity_id })}>
+              <ha-icon icon="mdi:delete-outline"></ha-icon></button>
+          </div>`) : html`<p class="hint">No rules yet.</p>`}
+      </div>
+      ${d ? html`
+        <div class="rule-draft">
+          ${this._selectField<string>("Room", d.room, rooms.map((r) => ({ value: r, label: r })),
+            (v) => { this._ruleDraft = { ...d, room: v }; })}
+          ${this._entityPicker("Entity", d.entity_id || undefined, [], (v) => { this._ruleDraft = { ...d, entity_id: v }; }, true)}
+          ${this._textField("State that holds the room", d.state, (v) => { this._ruleDraft = { ...d, state: v }; },
+            d.entity_id ? String(this.hass.states[d.entity_id]?.state ?? "") : "off")}
+          ${this._selectField<"skip" | "stop">("Action", d.action,
+            [{ value: "skip", label: "Skip — the room under way finishes" }, { value: "stop", label: "Stop — also leave the room under way" }],
+            (v) => { this._ruleDraft = { ...d, action: v }; })}
+          ${this._toggle("Resume when the rule lets go", d.resume, (v) => { this._ruleDraft = { ...d, resume: v }; })}
+          <div class="rule-btns">
+            <button class="btn btn--sm" @click=${() => { this._ruleDraft = null; }}>Cancel</button>
+            <button class="btn btn--sm btn--add" ?disabled=${!d.room || !d.entity_id || !d.state.trim()}
+              @click=${async () => { await call("set_room_rule", { room: d.room, entity_id: d.entity_id, state: d.state.trim(), action: d.action, resume: d.resume }); this._ruleDraft = null; }}>Save rule</button>
+          </div>
+        </div>` : html`
+        <button class="btn btn--add rule-add" ?disabled=${!rooms.length}
+          @click=${() => { this._ruleDraft = { room: rooms[0] ?? "", entity_id: "", state: "", action: "skip", resume: true }; }}>
+          + Add rule</button>`}`;
+  }
+
   private _renderGlobalTab() {
     const globals = this._config.global_actions ?? [];
     const ths = this._config.room_thresholds ?? DEFAULT_THRESHOLDS;
@@ -1813,6 +1867,8 @@ export class AnyVacCardEditor extends LitElement {
           (v) => this._setConfig({ care_warn_pct: v === 10 ? undefined : v }), " %")}
         ${this._hint("A brush, filter or sensor at or below this marks its robot with a dot.",
           "The dot sits on the robot's avatar and on the Care tab of its sheet. Dock errors and tank warnings mark the Dock tab regardless of this value.")}
+
+        ${this._renderRoomRules()}
 
         <div class="section-title">Layout</div>
         ${this._toggle("Fit card to available screen space", !!this._config.layout,
@@ -2237,6 +2293,14 @@ export class AnyVacCardEditor extends LitElement {
     .toggle-input:checked + .toggle-track::after { transform: translateX(16px); }
 
     /* ── Sections ── */
+    .rule-list { display: flex; flex-direction: column; gap: 6px; margin: 6px 0; }
+    .rule-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px;
+      background: var(--secondary-background-color); }
+    .rule-row--on ha-icon:first-child { color: var(--warning-color); }
+    .rule-text { flex: 1; font-size: 13px; }
+    .rule-draft { display: flex; flex-direction: column; gap: 8px; padding: 8px; border-radius: 8px;
+      border: 1px solid var(--divider-color); }
+    .rule-btns { display: flex; justify-content: flex-end; gap: 8px; }
     .section-title {
       font-size: 14px; font-weight: 500; color: var(--primary-text-color);
       padding-top: 8px; border-top: 1px solid var(--divider-color);
