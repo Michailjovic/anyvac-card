@@ -3820,8 +3820,12 @@ export class AnyVacCard extends LitElement {
       .sort((a, b) => (order.get(a.ent) ?? 99) - (order.get(b.ent) ?? 99));
   }
 
-  private _blockedReason(reason: unknown): string {
+  private _blockedReason(reason: unknown, error?: unknown): string {
     const r = String(reason ?? "");
+    // docs/55: the robot's own error that stopped the room, readable.
+    if (r === "error" && typeof error === "string" && error && error !== "error") {
+      return `${this._t("robot error")} · ${this._robotErrorLabel(error)}`;
+    }
     const map: Record<string, string> = {
       water_shortage: "water tank empty",
       error: "robot error",
@@ -3831,6 +3835,8 @@ export class AnyVacCard extends LitElement {
       "could not reach the room": "could not reach the room",
       "robot runs another clean": "the robot runs another clean",
       rule: "held by a room rule",
+      "dry pass failed": "vacuuming did not finish",
+      "stopped early": "left the room unfinished",
     };
     return this._t(map[r] ?? (r.replace(/_/g, " ") || "blocked"));
   }
@@ -4001,7 +4007,7 @@ export class AnyVacCard extends LitElement {
           ${lead}
           ${withRobot ? this._vacChip(lane.ent) : nothing}
           <span class="q-name">${this._roomLabel(it, names)}${withRobot ? html` <small>· ${this._t(kind)}</small>` : nothing}
-            ${st === "blocked" ? html`<small class="q-reason">${this._blockedReason(it.reason)}</small>` : nothing}
+            ${st === "blocked" ? html`<small class="q-reason">${this._blockedReason(it.reason, it.error)}</small>` : nothing}
             ${st === "active" && it.overrun ? html`<small class="q-reason q-reason--warn"
               title=${this._t("Takes clearly longer than this room usually does — check for a cable, a sock or a closed door.")}>${
               this._t("Running long · +{min} min", { min: Math.max(1, Math.round(Number(it.overrun_min ?? 0))) })}</small>` : nothing}</span>
@@ -4059,7 +4065,7 @@ export class AnyVacCard extends LitElement {
       <div class="q-alerts" role="alert">
         ${blocked.map(({ l, it }) => html`<span><ha-icon icon="mdi:alert-outline"></ha-icon>${this._t("{name}: {room} ({kind}) — {reason}", {
           name: l.vac ? this._vacName(l.vac) : l.ent, room: this._roomLabel(it, names), kind: this._t(it.kind === "wet" ? "wet" : "dry"),
-          reason: this._blockedReason(it.reason) })}</span>`)}
+          reason: this._blockedReason(it.reason, it.error) })}</span>`)}
         ${warnings.map((w) => html`<span class="q-alert--warn"><ha-icon icon="mdi:information-outline"></ha-icon>${w}</span>`)}
       </div>` : nothing;
     const visible = (l: { items: Array<Record<string, any>> }) => l.items.filter((it) => it.state !== "removed");

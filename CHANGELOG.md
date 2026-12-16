@@ -4,6 +4,17 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.77.0
+
+Pairs with integration 1.77.0 (docs/55).
+
+- **Blocked by a robot error.** A room the robot got stuck in reads
+  "robot error · Robot trapped" (the error name from the integration); a mop
+  pass held because its vacuuming failed reads "vacuuming did not finish";
+  a room the robot left mostly undone without an error reads "left the room
+  unfinished".
+  Retry on either puts both passes back.
+
 ## 1.76.0
 
 Pairs with integration 1.76.0 (docs/54 B1).
