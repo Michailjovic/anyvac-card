@@ -306,6 +306,7 @@ const CS_TABLE: Record<string, string> = {
   "Skipped while {name} is {state}": "Přeskočí se, dokud je {name} {state}",
   "held by a room rule": "drží ji pravidlo místnosti",
   "vacuuming did not finish": "vysávání nedoběhlo",
+  "waits for the vacuuming": "čeká na vysátí",
   "left the room unfinished": "místnost nedokončil",
   "interrupted before the room was done": "přerušeno před dokončením místnosti",
   "skipped": "přeskočeno",

@@ -450,3 +450,26 @@ test("room rules: a held room shows the hand, the queue names the rule (docs/54 
   const s = await q(page);
   expect(s.lanes[1].rows[1].name).toContain("held by a room rule");
 });
+
+test("docs/55 §8: a mop held by a failed dry pass waits in the queue with Retry", async ({ page }) => {
+  await mount(page);
+  await page.evaluate(() => {
+    const card = (window as any).__card;
+    const states = JSON.parse(JSON.stringify(card.hass.states));
+    for (const id of ["s6", "s7", "s8"]) {
+      const jp = states["sensor.anyvac_" + id].attributes.job_progress;
+      const w3 = jp.queues["vacuum.s8"].items.find((x: any) => x.id === "w3");
+      w3.held = "dry_failed";
+      w3.waits_for = [];
+      w3.start_at = null;
+      w3.finish_at = null;
+    }
+    card.hass = { ...card.hass, states };
+  });
+  await page.waitForTimeout(200);
+  const s = await q(page);
+  expect(s.lanes[2].rows[2].right).toContain("waits for the vacuuming");
+  expect(s.lanes[2].rows[2].cls).not.toContain("q-row--blocked");
+  await shadow(page, ".q-lane").nth(2).locator(".q-row").nth(2).locator(".q-retry").click();
+  expect(await calls(page, "edit_job")).toEqual([{ retry: ["Bathroom"], mode: "wet" }]);
+});

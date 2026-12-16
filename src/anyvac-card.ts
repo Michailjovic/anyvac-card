@@ -3980,6 +3980,13 @@ export class AnyVacCard extends LitElement {
     else if (st === "blocked") {
       right = html`<button class="q-retry" @click=${(e: Event) => { e.stopPropagation(); this._editJob({ retry: [room], mode: kind }); }}>
         <ha-icon icon="mdi:refresh"></ha-icon><span>${this._t("Retry")}</span></button>`;
+    } else if (it.held === "dry_failed") {
+      // docs/55 §8 (1.80.0): the vacuuming of this room failed — the mop waits
+      // for it (Retry = vacuum again, then mop; or the robot finishes the room
+      // from the app; or Cancel the job).
+      right = html`<span class="q-wait"><ha-icon icon="mdi:timer-sand"></ha-icon>${this._t("waits for the vacuuming")}</span>
+        <button class="q-retry" @click=${(e: Event) => { e.stopPropagation(); this._editJob({ retry: [room], mode: kind }); }}>
+        <ha-icon icon="mdi:refresh"></ha-icon><span>${this._t("Retry")}</span></button>`;
     } else if (waitNames.length) {
       right = html`<span class="q-wait"><ha-icon icon="mdi:lock-outline"></ha-icon>${this._t("after {names}", { names: waitNames.join(", ") })}</span>`;
     } else right = html`<span>${it.start_at ? this._clockStr(it.start_at) : ""}</span>`;

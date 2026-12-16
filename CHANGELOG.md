@@ -4,6 +4,14 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.80.0
+
+Pairs with integration 1.80.0 (docs/55 §8).
+
+- A wet pass waiting for a vacuuming that failed reads "waits for the
+  vacuuming" (cs "čeká na vysátí") with a Retry button in the queue, instead
+  of a blocked row. Retry vacuums the room again, then mops it.
+
 ## 1.79.0
 
 Pairs with integration 1.79.0 (docs/56).
