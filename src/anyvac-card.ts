@@ -805,9 +805,21 @@ export class AnyVacCard extends LitElement {
     // 2026-07-31, extending the single-vacuum Matter fix from 2026-07-30):
     // without it, any physical vacuum with a Matter bridge would show up
     // twice — once crippled.
-    const reg = (hass as any)?.entities as Record<string, { platform?: string }> | undefined;
+    const reg = (hass as any)?.entities as Record<string, { platform?: string; device_id?: string }> | undefined;
     const nonMatter = reg ? vacuumIds.filter((id) => reg[id]?.platform !== "matter") : vacuumIds;
-    const ids = nonMatter.length > 0 ? nonMatter : vacuumIds;
+    let ids = nonMatter.length > 0 ? nonMatter : vacuumIds;
+    // 1.79.0: with the AnyVac integration installed, only the vacuums it
+    // manages — a vacuum set to "Not managed by AnyVac" has no AnyVac entity
+    // on its device. Without the integration (degraded mode) every vacuum.
+    if (reg) {
+      const managed = new Set(
+        Object.values(reg)
+          .filter((e) => e?.platform === "anyvac" && e.device_id)
+          .map((e) => e.device_id as string),
+      );
+      const own = ids.filter((id) => managed.has(reg[id]?.device_id ?? ""));
+      if (managed.size > 0 && own.length > 0) ids = own;
+    }
     if (ids.length === 0) {
       return {
         type: `custom:${CARD_NAME}`,

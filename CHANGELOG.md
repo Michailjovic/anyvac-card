@@ -4,6 +4,14 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.79.0
+
+Pairs with integration 1.79.0 (docs/56).
+
+- "+ Add card" offers only the vacuums the AnyVac integration manages (a
+  vacuum set to "Not managed by AnyVac" in the integration has no AnyVac
+  entity on its device). Without the integration every vacuum, as before.
+
 ## 1.77.1
 
 Pairs with integration 1.77.1 (docs/55 §6).
