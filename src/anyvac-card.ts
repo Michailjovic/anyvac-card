@@ -3837,6 +3837,7 @@ export class AnyVacCard extends LitElement {
       rule: "held by a room rule",
       "dry pass failed": "vacuuming did not finish",
       "stopped early": "left the room unfinished",
+      interrupted: "interrupted before the room was done",
     };
     return this._t(map[r] ?? (r.replace(/_/g, " ") || "blocked"));
   }

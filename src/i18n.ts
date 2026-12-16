@@ -307,6 +307,7 @@ const CS_TABLE: Record<string, string> = {
   "held by a room rule": "drží ji pravidlo místnosti",
   "vacuuming did not finish": "vysávání nedoběhlo",
   "left the room unfinished": "místnost nedokončil",
+  "interrupted before the room was done": "přerušeno před dokončením místnosti",
   "skipped": "přeskočeno",
   "Cleaning · done not before {time}": "Uklízí · hotovo nejdřív v {time}",
   "Done not before {time}": "Hotovo nejdřív v {time}",
