@@ -32,13 +32,13 @@ const JOB = {
   ],
 };
 
-async function mount(page: Page, o: { theme?: string; job?: boolean; select?: string[]; dense?: boolean } = {}) {
-  const { theme = "dark", job = false, select = [], dense = false } = o;
+async function mount(page: Page, o: { theme?: string; job?: boolean; select?: string[]; dense?: boolean; station?: Record<string, string> } = {}) {
+  const { theme = "dark", job = false, select = [], dense = false, station = {} } = o;
   await page.setViewportSize({ width: 1270, height: 714 });
   await page.goto("/tests/harness/mock-ha.html");
   await page.waitForFunction(() => (window as any).__mockHaReady === true);
   await page.evaluate(async () => { await customElements.whenDefined("anyvac-card"); });
-  await page.evaluate(({ theme, job, select, dense, FLOOR, PLAN, JOB }) => {
+  await page.evaluate(({ theme, job, select, dense, station, FLOOR, PLAN, JOB }) => {
     const win = window as any;
     win.__calls = [];
     const card = document.createElement("anyvac-card") as any;
@@ -69,7 +69,7 @@ async function mount(page: Page, o: { theme?: string; job?: boolean; select?: st
         if (d === "anyvac" && s === "plan") {
           const rooms = new Set(data.rooms as string[]);
           const keep = (m: Record<string, string[]>) => Object.fromEntries(Object.entries(m).map(([k, v]) => [k, v.filter((r) => rooms.has(r))]));
-          return { response: { plan: { ...PLAN, dry: keep(PLAN.dry), wet: keep(PLAN.wet) } } };
+          return { response: { plan: { ...PLAN, dry: keep(PLAN.dry), wet: keep(PLAN.wet), station } } };
         }
       },
       callWS: async () => ({}) };
@@ -77,7 +77,7 @@ async function mount(page: Page, o: { theme?: string; job?: boolean; select?: st
     win.__mockHa.cardWrap.style.height = "714px";
     win.__mockHa.cardWrap.appendChild(card);
     win.__card = card;
-  }, { theme, job, select, dense, FLOOR, PLAN, JOB });
+  }, { theme, job, select, dense, station, FLOOR, PLAN, JOB });
   await page.waitForFunction(() => (window as any).__card?._mapAR > 1);
   await page.waitForTimeout(600);
 }
@@ -181,4 +181,19 @@ test("legacy and debug_dense_dock keep the old column", async ({ page }) => {
     expect(c.exists, JSON.stringify(o)).toBe(false);
     expect(c.roomList, JSON.stringify(o)).toBe(1);
   }
+});
+
+
+test("a mop robot that cannot mop says so before the start (1.81.0)", async ({ page }) => {
+  await mount(page, { station: { "vacuum.s8": "dirty_water_full" } });
+  await page.waitForTimeout(400);
+  const note = await page.evaluate(() => (window as any).__card.shadowRoot.querySelector(".plan-note")?.textContent ?? "");
+  expect(note).toContain("S8: mopping will wait");
+  expect(note).toContain("the dirty water tank is full");
+});
+
+test("no station note when nothing holds the mop", async ({ page }) => {
+  await mount(page);
+  await page.waitForTimeout(400);
+  expect(await page.evaluate(() => !!(window as any).__card.shadowRoot.querySelector(".plan-note"))).toBe(false);
 });

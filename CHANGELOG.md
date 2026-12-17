@@ -4,6 +4,28 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.83.0
+
+Pairs with integration 1.83.0 (docs/57 §12).
+
+- **Camera obstacles on the map**: a small warning diamond where the robot's
+  camera saw something (S7 MaxV, S8 …), upright on a rotated map, in all
+  three map modes (robot seat, home frame, home-frame anchors). A tap names
+  it ("Shoes", cs "Boty"; "Obstacle" when the code is unknown), another tap
+  closes it. A new toolbar button (next to the service-point flag, only when
+  there are obstacles) hides or shows them, remembered per browser; shown by
+  default.
+
+## 1.81.0
+
+Pairs with integration 1.81.0 (docs/57 §12).
+
+- A mop waiting for its water, mop or dock tank says why in the queue
+  ("the clean water tank is empty", cs "nádrž čisté vody je prázdná", …) —
+  no Retry: it goes on by itself once fixed.
+- Before the start the plan says "S8: mopping will wait · …" when a mop robot
+  cannot mop right now (`plan.station`).
+
 ## 1.80.0
 
 Pairs with integration 1.80.0 (docs/55 §8).

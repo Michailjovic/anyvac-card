@@ -118,6 +118,9 @@ async function mountCard(page: Page): Promise<void> {
               vacuum_position_px: { x: 40, y: 20, a: 0 },
               home_frame: { id: "hf1", cell_mm: 50, scale: 1, width_px: 1200, height_px: 600 },
               vacuum_position_home_px: { x: 400, y: 200, a: 90 },
+              // 1.83.0: a camera obstacle in home px, with a legacy decoy.
+              obstacles_home_px: [{ x: 420, y: 230, type: 0, label: "cable", confidence: 9, photo: false }],
+              obstacles_px: [{ x: 5, y: 5, type: 0, label: "cable", confidence: 9, photo: false }],
               path_dry_home_px: [[{ x: 400, y: 200 }, { x: 450, y: 200 }]],
               path_wet_home_px: [],
               rooms: [
@@ -231,6 +234,24 @@ test.describe("home frame identity rendering + click geometry (docs/40 ยง4.4, Fร
     // vacuum_position_home_px = {x:400,y:200}; crop origin = {x0:100,y0:50}.
     expect(parseFloat(circle!.cx!)).toBeCloseTo(400 - CROP.x0, 1);
     expect(parseFloat(circle!.cy!)).toBeCloseTo(200 - CROP.y0, 1);
+  });
+
+  test("a camera obstacle sits at obstacles_home_px minus the crop origin (1.83.0)", async ({ page }) => {
+    await mountCard(page);
+    const pos = await page.evaluate(() => {
+      const svgs = Array.from((window as any).__card.shadowRoot.querySelectorAll("svg.map-vector")) as SVGElement[];
+      for (const svg of svgs) {
+        if (!svg.getAttribute("viewBox")?.startsWith("0 0 1000 500")) continue;
+        const g = svg.querySelector("g.avc-obs");
+        if (!g) continue;
+        const m = /translate\(([-\d.]+) ([-\d.]+)\)/.exec(g.getAttribute("transform") ?? "");
+        if (m) return { x: parseFloat(m[1]), y: parseFloat(m[2]) };
+      }
+      return null;
+    });
+    expect(pos).not.toBeNull();
+    expect(pos!.x).toBeCloseTo(420 - CROP.x0, 1);
+    expect(pos!.y).toBeCloseTo(230 - CROP.y0, 1);
   });
 
   test("a room's rectangle comes from bbox_home_px through placeRoomInCrop, not bbox_px", async ({ page }) => {

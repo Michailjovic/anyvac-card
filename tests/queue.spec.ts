@@ -40,14 +40,18 @@ const JOB = {
   },
 };
 const SP = [{ name: "Trash bin", x: 1200, y: 900, px: { x: 200, y: 150 }, home_px: null, room: "Kitchen" }];
+const OBS = [
+  { x: 200, y: 150, type: 2, label: "shoes", confidence: 8.5, photo: true },
+  { x: 260, y: 170, type: 99, label: null, confidence: null, photo: false },
+];
 
-async function mount(page: Page, o: { width?: number; height?: number; job?: boolean; points?: boolean; view?: string } = {}) {
-  const { width = 1270, height = 714, job = true, points = false, view } = o;
+async function mount(page: Page, o: { width?: number; height?: number; job?: boolean; points?: boolean; view?: string; obs?: boolean } = {}) {
+  const { width = 1270, height = 714, job = true, points = false, view, obs = false } = o;
   await page.setViewportSize({ width, height });
   await page.goto("/tests/harness/mock-ha.html");
   await page.waitForFunction(() => (window as any).__mockHaReady === true);
   await page.evaluate(async () => { await customElements.whenDefined("anyvac-card"); });
-  await page.evaluate(({ width, height, job, points, view, FLOOR, JOB, SP }) => {
+  await page.evaluate(({ width, height, job, points, view, obs, FLOOR, JOB, SP, OBS }) => {
     const win = window as any;
     win.__calls = [];
     try { localStorage.clear(); } catch { /* */ }
@@ -71,7 +75,8 @@ async function mount(page: Page, o: { width?: number; height?: number; job?: boo
       st["vacuum." + id] = { entity_id: "vacuum." + id, state: job && id === "s7" ? "cleaning" : "docked", attributes: { battery_level: 80 }, last_changed: now, last_updated: now };
       st["sensor.anyvac_" + id] = { entity_id: "sensor.anyvac_" + id, state: "0", last_changed: now, last_updated: now,
         attributes: { schema_version: 2, job_progress: job ? JOB : { active: false },
-          ...(points && id === "s6" ? { service_points: SP, vacuum_position_px: { x: 200, y: 200 }, image_dims: { width: 400, height: 300, scale: 1 } } : {}) } };
+          ...(points && id === "s6" ? { service_points: SP, vacuum_position_px: { x: 200, y: 200 }, image_dims: { width: 400, height: 300, scale: 1 } } : {}),
+          ...(obs && id === "s6" ? { obstacles_px: OBS, vacuum_position_px: { x: 200, y: 200 }, image_dims: { width: 400, height: 300, scale: 1 } } : {}) } };
     }
     card.hass = { states: st, localize: (k: string) => k, language: "en",
       services: { anyvac: { edit_job: {}, set_service_point: {}, go_to_service_point: {}, remove_service_point: {}, plan: {} } },
@@ -81,7 +86,7 @@ async function mount(page: Page, o: { width?: number; height?: number; job?: boo
     win.__mockHa.cardWrap.style.height = height + "px";
     win.__mockHa.cardWrap.appendChild(card);
     win.__card = card;
-  }, { width, height, job, points, view, FLOOR, JOB, SP });
+  }, { width, height, job, points, view, obs, FLOOR, JOB, SP, OBS });
   await page.waitForFunction(() => (window as any).__card?._mapAR > 1);
   await page.waitForTimeout(500);
 }
@@ -472,4 +477,60 @@ test("docs/55 §8: a mop held by a failed dry pass waits in the queue with Retry
   expect(s.lanes[2].rows[2].cls).not.toContain("q-row--blocked");
   await shadow(page, ".q-lane").nth(2).locator(".q-row").nth(2).locator(".q-retry").click();
   expect(await calls(page, "edit_job")).toEqual([{ retry: ["Bathroom"], mode: "wet" }]);
+});
+
+test("a mop held by the station says why and has no Retry (1.81.0)", async ({ page }) => {
+  await mount(page);
+  await page.evaluate(() => {
+    const card = (window as any).__card;
+    const states = JSON.parse(JSON.stringify(card.hass.states));
+    for (const id of ["s6", "s7", "s8"]) {
+      const jp = states["sensor.anyvac_" + id].attributes.job_progress;
+      const w3 = jp.queues["vacuum.s8"].items.find((x: any) => x.id === "w3");
+      w3.held = "station";
+      w3.held_reason = "clean_water_empty";
+      w3.waits_for = [];
+      w3.start_at = null;
+      w3.finish_at = null;
+    }
+    card.hass = { ...card.hass, states };
+  });
+  await page.waitForTimeout(200);
+  const s = await q(page);
+  expect(s.lanes[2].rows[2].right).toContain("the clean water tank is empty");
+  expect(s.lanes[2].rows[2].cls).not.toContain("q-row--blocked");
+  expect(await shadow(page, ".q-lane").nth(2).locator(".q-row").nth(2).locator(".q-retry").count()).toBe(0);
+});
+
+
+test("camera obstacles: shown by default, a tap names one, the toolbar hides them (1.83.0)", async ({ page }) => {
+  await mount(page, { obs: true, job: false });
+  await expect(shadow(page, "g.avc-obs")).toHaveCount(2);
+  // A real tap reaches the mark (above the room buttons, like the flags).
+  const hit = await page.evaluate(() => {
+    const r = (window as any).__card.shadowRoot as ShadowRoot;
+    const g = r.querySelector("g.avc-obs") as SVGGElement;
+    const b = g.getBoundingClientRect();
+    const el = r.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2);
+    return !!el && g.contains(el) ? true : [el?.tagName, (el as any)?.className?.baseVal ?? (el as any)?.className, b.x, b.y, b.width, getComputedStyle(g).pointerEvents];
+  });
+  expect(hit).toBe(true);
+  await shadow(page, "g.avc-obs").first().dispatchEvent("click");
+  await expect(shadow(page, "g.avc-obs-tip")).toHaveCount(1);
+  expect(await shadow(page, "g.avc-obs-tip text").textContent()).toBe("Shoes");
+  await shadow(page, "g.avc-obs").nth(1).dispatchEvent("click");
+  expect(await shadow(page, "g.avc-obs-tip text").textContent()).toBe("Obstacle");
+  const toggle = shadow(page, 'button[aria-label="Obstacles"]');
+  await expect(toggle).toHaveCount(1);
+  await toggle.click();
+  await expect(shadow(page, "g.avc-obs")).toHaveCount(0);
+  const stored = await page.evaluate(() => localStorage.getItem(
+    Object.keys(localStorage).find((k) => k.includes("obs-show")) ?? ""));
+  expect(stored).toBe("0");
+});
+
+test("no obstacles, no obstacle button", async ({ page }) => {
+  await mount(page, { job: false });
+  await expect(shadow(page, 'button[aria-label="Obstacles"]')).toHaveCount(0);
+  await expect(shadow(page, "g.avc-obs")).toHaveCount(0);
 });

@@ -313,6 +313,10 @@ export class AnyVacCard extends LitElement {
   /** Saved service points are drawn only when this is on (toolbar flag
    *  button, per browser) — a point being placed is always drawn. */
   @state() private _spShow = false;
+  /** 1.83.0 (docs/57 §12): camera obstacles on the map (toolbar button, per
+   *  browser, on by default) and the one whose label is open. */
+  @state() private _obsShow = true;
+  @state() private _obsTip: string | null = null;
   /** Tapped a service point on the map: confirm sending the robot there. */
   @state() private _spGo: { entity: string; name: string } | null = null;
   @state() private _spDelete: string | null = null;
@@ -867,6 +871,7 @@ export class AnyVacCard extends LitElement {
       this._localRoomSel = this._loadRoomSel();
       this._flipLive = this._loadFlipLive();
       this._spShow = this._loadSpShow();
+      this._obsShow = this._loadObsShow();
       this._queueView = this._loadQueueView();
     } else {
       const valid = new Set<number>();
@@ -2915,6 +2920,8 @@ export class AnyVacCard extends LitElement {
     band?: number; conf?: string | null;
     /** docs/54 B1: rooms a room rule leaves out now → why. */
     skipped?: Map<string, Record<string, any>>;
+    /** docs/57 §12 (1.81.0): mop robots that cannot mop right now → reason. */
+    station?: Map<string, string>;
   } | null = null;
   private _planFetchKey = "";
   /** Identity of a plan preview: everything the backend's answer depends on.
@@ -2943,6 +2950,23 @@ export class AnyVacCard extends LitElement {
     const held = selKeys.filter((k) => this._roomRules(k).some((r) => r.active));
     return JSON.stringify([selKeys, mode, roles, presets, this._pinsAttr(), held]);
   }
+  /** docs/57 §12 (1.81.0): words for a station reason (`station.py` REASONS). */
+  private _stationText(reason: unknown): string {
+    const t: Record<string, string> = {
+      mop_missing: "the mop is not attached",
+      water_box_missing: "the water tank is not in",
+      water_shortage: "the robot is out of water",
+      clean_water_empty: "the clean water tank is empty",
+      clean_water_refill_error: "the clean water does not refill",
+      dirty_water_full: "the dirty water tank is full",
+      dirty_water_drain_error: "the dirty water does not drain",
+      dirty_tank_open: "the dirty water tank is not closed",
+      dock_tray_blocked: "the dock tray is full or blocked",
+    };
+    const key = String(reason ?? "");
+    return t[key] ? this._t(t[key]) : key.replace(/_/g, " ");
+  }
+
   /** docs/54 B3: "±N min" beside a finish time when the backend's band is
    *  at least 2 min; a dash while some room's time is still being learned
    *  (confidence none/low). The card computes nothing (docs/14). */
@@ -2980,6 +3004,7 @@ export class AnyVacCard extends LitElement {
           conf: typeof plan.confidence === "string" ? plan.confidence : null,
           skipped: new Map(((Array.isArray(plan.skipped) ? plan.skipped : []) as Array<Record<string, any>>)
             .map((x) => [String(x.room), x] as const)),
+          station: new Map(Object.entries((plan.station ?? {}) as Record<string, string>)),
           ...planOrder(plan),
         };
       } catch (err) {
@@ -3565,6 +3590,7 @@ export class AnyVacCard extends LitElement {
       <div class="rail-tools">
         ${this._renderLayerToggleCompact(vacs)}
         ${this._renderSpToggle(vacs, true)}
+        ${this._renderObsToggle(vacs, true)}
         ${withMap.length ? html`<button class="mtbtn mtbtn--icon" title=${this._t("Refresh map")} aria-label=${this._t("Refresh map")} @click=${refreshTap}>
             <ha-icon icon="mdi:refresh"></ha-icon></button>` : nothing}
         ${this._config.layout ? html`<button class="mtbtn mtbtn--icon ${this._flipEff ? "on" : ""}"
@@ -3670,7 +3696,7 @@ export class AnyVacCard extends LitElement {
              toggle path visibility (field feedback 2026-07-17). Reuses the same
              compact toggle, just placed in the dock column instead of a meta bar. */
           this._profile === "portrait" ? html`
-            <div class="dock-layers">${this._renderLayerToggleCompact(vacs)}${this._renderSpToggle(vacs)}
+            <div class="dock-layers">${this._renderLayerToggleCompact(vacs)}${this._renderSpToggle(vacs)}${this._renderObsToggle(vacs)}
               ${this._config.layout ? html`<button class="mtbtn ${this._flipEff ? "on" : ""}"
                   title=${this._t("Flip map 180° for this screen (this session only)")} aria-label=${this._t("Flip map")}
                   aria-pressed=${this._flipEff ? "true" : "false"}
@@ -3980,6 +4006,11 @@ export class AnyVacCard extends LitElement {
     else if (st === "blocked") {
       right = html`<button class="q-retry" @click=${(e: Event) => { e.stopPropagation(); this._editJob({ retry: [room], mode: kind }); }}>
         <ha-icon icon="mdi:refresh"></ha-icon><span>${this._t("Retry")}</span></button>`;
+    } else if (it.held === "station") {
+      // docs/57 §12 (1.81.0): no water / no mop / dock tank — the mop goes on
+      // its own once that is fixed; nothing to retry.
+      right = html`<span class="q-wait" title=${this._t("Mopping goes on by itself once this is fixed")}>
+        <ha-icon icon="mdi:water-off"></ha-icon>${this._stationText(it.held_reason)}</span>`;
     } else if (it.held === "dry_failed") {
       // docs/55 §8 (1.80.0): the vacuuming of this room failed — the mop waits
       // for it (Retry = vacuum again, then mop; or the robot finishes the room
@@ -4430,6 +4461,58 @@ export class AnyVacCard extends LitElement {
       <ha-icon icon="mdi:flag-variant${on ? "" : "-outline"}"></ha-icon></button>`;
   }
 
+  /** 1.83.0: obstacles the robot's camera saw, in one of the px spaces. */
+  private _obstacleList(vac: VacuumConfig, key: "obstacles_px" | "obstacles_home_px" = "obstacles_px"): Array<Record<string, any>> {
+    const raw = this._intAttrs(vac)?.[key];
+    return Array.isArray(raw) ? raw : [];
+  }
+
+  private _hasObstacles(vac: VacuumConfig): boolean {
+    return this._obstacleList(vac).length > 0 || this._obstacleList(vac, "obstacles_home_px").length > 0;
+  }
+
+  /** Toolbar button: show / hide the camera obstacles (1.83.0). */
+  private _renderObsToggle(vacs: VacuumConfig[], icon = false) {
+    if (!vacs.some((v) => this._hasObstacles(v))) return nothing;
+    const on = this._obsShow;
+    return html`<button class="mtbtn ${icon ? "mtbtn--icon" : ""} ${on ? "on" : ""}"
+        title=${this._t(on ? "Hide obstacles" : "Show obstacles")} aria-label=${this._t("Obstacles")}
+        aria-pressed=${on ? "true" : "false"}
+        @click=${() => { this._obsShow = !on; this._obsTip = null; this._saveObsShow(); }}>
+      <ha-icon icon="mdi:alert-rhombus${on ? "" : "-outline"}"></ha-icon></button>`;
+  }
+
+  /** Obstacles of `vac` for one overlay, projected into its SVG space. */
+  private _obsMarks(
+    vac: VacuumConfig,
+    raw: unknown,
+    proj: (p: { x: number; y: number }) => Pt,
+  ): Array<{ pt: Pt; key: string; label: string }> {
+    if (!this._obsShow || !Array.isArray(raw)) return [];
+    const out: Array<{ pt: Pt; key: string; label: string }> = [];
+    raw.forEach((o: any, i: number) => {
+      if (!o || !Number.isFinite(o.x) || !Number.isFinite(o.y)) return;
+      out.push({ pt: proj({ x: o.x, y: o.y }), key: vac.entity + ":" + i + ":" + o.x + "," + o.y, label: this._obstacleLabel(o) });
+    });
+    return out;
+  }
+
+  private _obstacleLabel(o: Record<string, any>): string {
+    const known = ["cable", "pet waste", "shoes", "poop", "pedestal", "extension cord", "weighting scale",
+      "clothes", "dustpan", "furniture with a crossbar", "pet", "fabric/paper balls"];
+    const l = typeof o.label === "string" ? o.label : "";
+    const word = known.includes(l) ? this._t(l) : this._t("Obstacle");
+    return word.charAt(0).toUpperCase() + word.slice(1);
+  }
+
+  private _saveObsShow(): void {
+    try { localStorage.setItem(this._storeKey("obs-show"), this._obsShow ? "1" : "0"); } catch { /* storage unavailable */ }
+  }
+
+  private _loadObsShow(): boolean {
+    try { return localStorage.getItem(this._storeKey("obs-show")) !== "0"; } catch { return true; }
+  }
+
   private _saveSpShow(): void {
     try { localStorage.setItem(this._storeKey("sp-show"), this._spShow ? "1" : "0"); } catch { /* storage unavailable */ }
   }
@@ -4643,6 +4726,12 @@ export class AnyVacCard extends LitElement {
               <span class="plan-when">${pv?.skipped?.has(k) ? this._t("skipped") : at(fin?.get(k))}</span>
             </div>`)}
         </div>
+        ${mode !== "dry" && pv?.station?.size ? html`
+          <div class="plan-note">
+            ${[...pv.station].map(([ent, reason]) => html`<span>
+              <ha-icon icon="mdi:water-off"></ha-icon>${this._t("{name}: mopping will wait · {reason}", {
+                name: byEnt.get(ent) ? this._vacName(byEnt.get(ent)!) : ent, reason: this._stationText(reason) })}</span>`)}
+          </div>` : nothing}
         <div class="plan-foot">
           <span class="plan-sum">
             <b>${eta !== null ? this._t("Done around {time}", { time: at(eta) }) : this._t("Whole plan")}${eta !== null ? this._etaBand(pv?.band, pv?.conf) : nothing}</b>
@@ -5849,9 +5938,10 @@ export class AnyVacCard extends LitElement {
       // No map entity: no map tools, but the hero (docs/44 F2) still belongs here.
       const hero = this._renderHero(vacs);
       const sp = this._renderSpToggle(vacs);
-      return hero === nothing && sp === nothing ? nothing
-        : html`<div class="meta-bar">${hero}${sp === nothing ? nothing : html`<div class="meta-bar-spacer"></div>
-            <div class="meta-bar-cluster meta-bar-cluster--right">${sp}</div>`}</div>`;
+      const obs = this._renderObsToggle(vacs);
+      return hero === nothing && sp === nothing && obs === nothing ? nothing
+        : html`<div class="meta-bar">${hero}${sp === nothing && obs === nothing ? nothing : html`<div class="meta-bar-spacer"></div>
+            <div class="meta-bar-cluster meta-bar-cluster--right">${sp}${obs}</div>`}</div>`;
     }
     // Pin & Go / Zone here is armed for ALL candidates at once ("*", `_armMode`) —
     // in merged mode the capture (click/drag) happens once on the shared map and
@@ -5925,6 +6015,7 @@ export class AnyVacCard extends LitElement {
           </span>` : nothing}
           ${this._renderLayerToggleCompact(vacs)}
           ${this._renderSpToggle(vacs)}
+          ${this._renderObsToggle(vacs)}
           ${this._config.layout ? html`<button class="mtbtn ${this._flipEff ? "on" : ""}"
               title=${this._t("Flip map 180° for this screen (this session only)")} aria-label=${this._t("Flip map")}
               aria-pressed=${this._flipEff ? "true" : "false"}
@@ -10745,8 +10836,43 @@ export class AnyVacCard extends LitElement {
       scaleYRatio: seatScaleYRatio(m?.scale ?? 100, m?.scaleY),
       spRot: m?.rotation ?? 0,
       sp: this._spMarks(vac, (p) => p.px, (q) => ({ x: (q.x / 100) * NW, y: (q.y / 100) * NH })),
+      obs: part === "sp" ? this._obsMarks(vac, at.obstacles_px, (q) => q) : [],
     }, part);
     return html`<svg class="map-vector" viewBox="0 0 ${NW} ${NH}" preserveAspectRatio="none" style=${styleMap(seat)}>${inner}</svg>`;
+  }
+
+  /** 1.83.0 (docs/57 §12): the camera obstacles — a small warning diamond
+   *  per spot, upright on screen like the service-point flags; a tap opens its
+   *  label (what the camera thinks it is), another tap closes it. */
+  private _obsSvg(g: { obs?: Array<{ pt: Pt; key: string; label: string }>; rr: number; digits: number; scaleYRatio?: number; spRot?: number }) {
+    const list = g.obs ?? [];
+    if (!list.length) return nothing;
+    const { rr, digits: dg } = g;
+    const r = rr * 0.5;
+    const upright = -(this._mapRotationDeg() + (g.spRot ?? 0));
+    const ry = g.scaleYRatio && g.scaleYRatio !== 1 ? g.scaleYRatio : 1;
+    const fs = rr * 0.7;
+    return svg`${list.map(({ pt, key, label }) => {
+      const open = this._obsTip === key;
+      const w = (label.length * 0.56 + 1.2) * fs;
+      const tap = (e: Event) => { e.stopPropagation(); this._obsTip = open ? null : key; };
+      return svg`<g class="avc-obs" transform=${"translate(" + pt.x.toFixed(dg) + " " + pt.y.toFixed(dg) + ")" + (ry !== 1 ? " scale(1," + (1 / ry).toFixed(4) + ")" : "")}
+          @click=${tap}>
+        <title>${label}</title>
+        <circle r=${(r * 1.8).toFixed(2)} fill="transparent"></circle>
+        <g transform=${"rotate(" + upright + ")"}>
+          <rect x=${(-r).toFixed(2)} y=${(-r).toFixed(2)} width=${(2 * r).toFixed(2)} height=${(2 * r).toFixed(2)} rx=${(r * 0.25).toFixed(2)}
+            transform="rotate(45)" fill="#E8684A" stroke="#ffffff" stroke-width=${(rr * 0.12).toFixed(2)}></rect>
+          <path d=${"M0 " + (-r * 0.55).toFixed(2) + "V" + (r * 0.15).toFixed(2) + "M0 " + (r * 0.5).toFixed(2) + "v0.01"}
+            stroke="#ffffff" stroke-width=${(rr * 0.16).toFixed(2)} stroke-linecap="round"></path>
+          ${open ? svg`<g class="avc-obs-tip" transform=${"translate(0 " + (-(r * 1.6 + fs * 0.9)).toFixed(2) + ")"}>
+            <rect x=${(-w / 2).toFixed(2)} y=${(-fs * 0.85).toFixed(2)} width=${w.toFixed(2)} height=${(fs * 1.6).toFixed(2)} rx=${(fs * 0.4).toFixed(2)}
+              fill="rgba(18,18,18,0.92)"></rect>
+            <text x="0" y=${(fs * 0.3).toFixed(2)} text-anchor="middle" font-size=${fs.toFixed(2)} fill="#ffffff">${label}</text>
+          </g>` : nothing}
+        </g>
+      </g>`;
+    })}`;
   }
 
   /** Backend segment list (`path_*_px` / `path_*_home_px`: a list of
@@ -10763,6 +10889,7 @@ export class AnyVacCard extends LitElement {
   private _spMarksWanted(vac: VacuumConfig): boolean {
     const s = this._spSet;
     if (s && this._config.vacuums[s.idx]?.entity === vac.entity) return true;
+    if (this._obsShow && this._hasObstacles(vac)) return true; // 1.83.0: same pass
     return this._spShow && this._servicePoints(vac).length > 0;
   }
 
@@ -10819,6 +10946,8 @@ export class AnyVacCard extends LitElement {
       pose?: string;
       /** Service points (docs/52 §5 item 7), projected; `pending` = being placed. */
       sp?: Array<{ pt: Pt; pending?: boolean; name?: string }>;
+      /** 1.83.0: camera obstacles, projected (drawn in the `sp` pass). */
+      obs?: Array<{ pt: Pt; key: string; label: string }>;
       /** Rotation the SVG itself gets from its seat (merged mode seats each
        *  vacuum's map at its own angle) — undone on the service-point flag. */
       spRot?: number;
@@ -10848,7 +10977,7 @@ export class AnyVacCard extends LitElement {
           </g>`;
         })}`
       : nothing;
-    if (part === "sp") return spT;
+    if (part === "sp") return svg`${this._obsSvg(g)}${spT}`;
     const color = this._color(vac);
     const ct = this._vacCleanType(vac);
     const layersOn = this._layersEff();
@@ -11032,6 +11161,7 @@ export class AnyVacCard extends LitElement {
       imageRot: (vp && vp.a != null ? vp.a : 0) + (vac.robot_image_rotation ?? 0),
       filterId: "avc-hf-err-blur-" + vac.entity.replace(/[^a-zA-Z0-9]/g, "-"),
       sp: this._spMarks(vac, (p) => (p.home_px ? local(p.home_px) : null), (q) => local(q), true),
+      obs: part === "sp" ? this._obsMarks(vac, at.obstacles_home_px, local) : [],
     }, part);
     return html`<svg class="map-vector" viewBox="0 0 ${cropW} ${cropH}" preserveAspectRatio="none" style=${styleMap(style)}>${inner}</svg>`;
   }
@@ -11096,6 +11226,7 @@ export class AnyVacCard extends LitElement {
       imageRot: (vp && vp.a != null ? vp.a + fit.rotation : 0) + (vac.robot_image_rotation ?? 0),
       filterId: "avc-ha-err-blur-" + vac.entity.replace(/[^a-zA-Z0-9]/g, "-"),
       sp: this._spMarks(vac, (p) => (p.home_px ? proj(p.home_px) : null), (q) => proj(q), true),
+      obs: part === "sp" ? this._obsMarks(vac, at.obstacles_home_px, proj) : [],
     }, part);
     return html`<svg class="map-vector" viewBox=${"0 0 100 " + (100 / ar).toFixed(3)} preserveAspectRatio="none" style=${styleMap(style)}>${inner}</svg>`;
   }
@@ -14598,6 +14729,11 @@ export class AnyVacCard extends LitElement {
     .plan-row--done .plan-name { color: rgba(var(--avc-ink-rgb), 0.5); }
     .plan-row--done .plan-when, .plan-row--active .plan-when { color: rgb(var(--avc-ok-rgb)); font-weight: 600; }
     .plan-foot { margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    /* docs/57 §12 (1.81.0): a mop robot that cannot mop right now. */
+    .plan-note { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 4px; font-size: var(--avc-fs-sm, 12px);
+      color: rgb(var(--avc-warn-rgb, 250, 173, 20)); }
+    .plan-note span { display: flex; align-items: center; gap: 6px; }
+    .plan-note ha-icon { --mdc-icon-size: 16px; flex: none; }
     .plan-sum { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
     .plan-sum b { font-size: var(--avc-fs-m); font-weight: 600; }
     .plan-sum small { font-size: var(--avc-fs-s); color: rgba(var(--avc-ink-rgb), 0.6); }
@@ -14765,6 +14901,9 @@ export class AnyVacCard extends LitElement {
     .sp-bar-gap { flex: 1; }
     .sp-save { padding: 10px 18px; }
     .avc-sp--tap { pointer-events: auto; cursor: pointer; }
+    /* 1.83.0: camera obstacles — tappable like the flags. */
+    .avc-obs { pointer-events: auto; cursor: pointer; }
+    .avc-obs-tip text { font-family: inherit; font-weight: 600; }
     .avc-sp-ring { animation: avc-sp-pulse 1.8s ease-out infinite; transform-box: fill-box; transform-origin: center; }
     @keyframes avc-sp-pulse { from { opacity: 0.9; transform: scale(0.7); } to { opacity: 0; transform: scale(1.4); } }
     @media (prefers-reduced-motion: reduce) { .avc-sp-ring { animation: none; } }
