@@ -4,6 +4,14 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.83.1
+
+Pairs with integration 1.83.1.
+
+- **Minimum Home Assistant 2026.12.3** (`hacs.json`), the version this release
+  is tested on; from now on each release raises it to the version it was
+  tested on. No code change in the card.
+
 ## 1.83.0
 
 Pairs with integration 1.83.0 (docs/57 §12).

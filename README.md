@@ -96,6 +96,9 @@ a capable but plain remote control.
 
 ## Installation
 
+Requires **Home Assistant 2026.12.3 or newer** (the version this release is
+tested on; HACS will not offer it to an older one).
+
 ### Card (this repo)
 
 **HACS (recommended):**
