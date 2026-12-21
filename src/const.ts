@@ -1,6 +1,6 @@
 export const CARD_NAME = "anyvac-card";
 export const EDITOR_NAME = "anyvac-card-editor";
-export const CARD_VERSION = "1.83.1";
+export const CARD_VERSION = "1.83.3";
 
 /** Hold duration in ms required to trigger START / PAUSE actions */
 export const HOLD_DURATION_MS = 600;
@@ -25,6 +25,13 @@ export const HOLD_MOVE_CANCEL_PX = 12;
  * last "hobby dashboard" signal; the icon is rendered as an <ha-icon> instead.
  * This unified map covers S6 / S7 / S8 MaxV Ultra.
  */
+/** Ring colours of the map's per-room progress gauges, by the KIND of pass
+ *  (field 2026-12-21): coloured by the vacuum, a vacuum that does both passes
+ *  (S8, blue) showed two blue rings — both read as mopping. Wet stays the
+ *  mop blue used for the wet trail; dry is a warm sand, clear of the blue and
+ *  of the green / amber / red of the room-age dots. */
+export const RUN_KIND_COLOR = { dry: "#D9A55B", wet: "#40a9ff" } as const;
+
 export const STATUS_MAP: Readonly<Record<string, readonly [string, string, string]>> = {
   // ── Dry cleaning ──────────────────────────────────────────────────────
   cleaning:                         ["Cleaning",                "#52c41a", "mdi:broom"],

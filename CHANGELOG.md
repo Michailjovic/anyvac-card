@@ -4,6 +4,16 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.83.3
+
+Pairs with integration 1.83.3.
+
+- **Map progress gauges coloured by the pass, not by the vacuum.** The two
+  rings on a room (`debug_room_progress`) took the vacuum's colour for the dry
+  pass and a fixed blue for the wet one — a blue vacuum doing both passes (S8)
+  showed two blue rings that both read as mopping (field 2026-12-21). Dry is
+  now a warm sand, wet stays the mop blue of the wet trail.
+
 ## 1.83.1
 
 Pairs with integration 1.83.1.

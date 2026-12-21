@@ -26,6 +26,7 @@ import {
   LIVE_VIEW_EVERY_MS,
   HOLD_MOVE_CANCEL_PX,
   STATUS_MAP,
+  RUN_KIND_COLOR,
   STATUS_MUTED,
   COLOR_HEX,
   COLOR_BG,
@@ -2495,8 +2496,8 @@ export class AnyVacCard extends LitElement {
         <span>${pct}${calibrating ? "~" : ""}</span>
       </span>`;
     return html`<div class="room-gauges">
-      ${dry ? g(dry.pct, "dry · " + dry.title, dry.color, dry.calibrating) : nothing}
-      ${wet ? g(wet.pct, "wet · " + wet.title, "#40a9ff", wet.calibrating) : nothing}
+      ${dry ? g(dry.pct, "dry · " + dry.title, RUN_KIND_COLOR.dry, dry.calibrating) : nothing}
+      ${wet ? g(wet.pct, "wet · " + wet.title, RUN_KIND_COLOR.wet, wet.calibrating) : nothing}
     </div>`;
   }
 

@@ -156,3 +156,24 @@ test("a finished room that reached little of its floor gets a warning, a normal 
   expect(b.text).toBe("80%");
   expect(b.warn).toBe(false);
 });
+
+test("map gauges are coloured by the kind of pass, not by the vacuum (field 2026-12-21)", async ({ page }) => {
+  // One vacuum doing both passes (S8): both rings used to take its colour.
+  await mountCard(page, {
+    rooms_progress: { Kitchen: { dry_pct: 100, wet_pct: 100, passes: 1 } },
+  });
+  const markup = await page.evaluate(async () => {
+    const card = (window as any).__card;
+    await card.updateComplete;
+    card._config = { ...card._config, debug_room_progress: true };
+    const vac = { ...card._config.vacuums[0], color: "#2196F3" };
+    const flat = (t: any): string =>
+      t && t.strings ? t.strings.map((s: string, i: number) => s + (i < t.values.length ? flat(t.values[i]) : "")).join("")
+        : Array.isArray(t) ? t.map(flat).join("")
+        : t && typeof t === "object" ? JSON.stringify(t.values ?? t)
+        : typeof t === "string" || typeof t === "number" ? String(t) : "";
+    return flat(card._renderRoomGauge([vac], vac.rooms[0]));
+  });
+  const rings = [...markup.matchAll(/conic-gradient\((#[0-9a-fA-F]{6})/g)].map((m) => m[1].toLowerCase());
+  expect(rings).toEqual(["#d9a55b", "#40a9ff"]);
+});
