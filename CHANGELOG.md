@@ -4,6 +4,14 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.83.4
+
+Pairs with integration 1.83.4.
+
+- The small dry/wet gauges in the debug progress strip use the same pass
+  colours as the map gauges since 1.83.3 — the dry one still took the
+  vacuum's colour.
+
 ## 1.83.3
 
 Pairs with integration 1.83.3.

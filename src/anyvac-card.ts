@@ -12854,7 +12854,6 @@ export class AnyVacCard extends LitElement {
       .map((r) => ({ r, p: this._roomProgress(vac, r) }))
       .filter((x) => x.p && (x.p!.dry_pct != null || x.p!.wet_pct != null || x.p!.elapsed_s != null));
     if (!rows.length) return nothing;
-    const color = this._color(vac);
     const ent = this._intEntity(vac);
     const sensorTs = ent ? Date.parse(this.hass.states[ent]?.last_updated ?? "") : NaN;
     const curRoom = this._currentRoomName(vac);
@@ -12881,8 +12880,8 @@ export class AnyVacCard extends LitElement {
             <span class="dbg-prog-item" title=${`dry ${p!.dry_pct ?? "—"}% · wet ${p!.wet_pct ?? "—"}%${floorTip ? " · " + floorTip : ""}`}>
               ${r.icon ? html`<ha-icon icon=${r.icon}></ha-icon>` : nothing}
               <span class="dbg-prog-name">${r.name ?? r.key}</span>
-              ${p!.dry_pct != null ? this._renderMiniGauge(p!.dry_pct, color, "mdi:broom", !!p!.dry_calibrating) : nothing}
-              ${p!.wet_pct != null ? this._renderMiniGauge(p!.wet_pct, "rgb(var(--avc-info-rgb))", "mdi:water", !!p!.wet_calibrating) : nothing}
+              ${p!.dry_pct != null ? this._renderMiniGauge(p!.dry_pct, RUN_KIND_COLOR.dry, "mdi:broom", !!p!.dry_calibrating) : nothing}
+              ${p!.wet_pct != null ? this._renderMiniGauge(p!.wet_pct, RUN_KIND_COLOR.wet, "mdi:water", !!p!.wet_calibrating) : nothing}
               ${pass != null ? html`<small title="Pass">${pass}/${p!.passes}</small>` : nothing}
               ${p!.elapsed_s != null ? html`<small>${timeStr}</small>` : nothing}
             </span>
