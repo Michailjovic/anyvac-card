@@ -4055,9 +4055,12 @@ export class AnyVacCard extends LitElement {
       : st === "blocked" ? html`<ha-icon class="q-lead q-lead--err" icon="mdi:alert-outline"></ha-icon>`
       : html`<ha-icon class="q-lead" icon=${kind === "wet" ? "mdi:water" : "mdi:broom"}
           style=${styleMap(st === "active" || st === "sent" ? { color } : {})}></ha-icon>`;
-    let right: unknown;
+    let right: unknown = nothing;
+    // Why the row waits (or what is wrong) goes under the room: beside it, it
+    // left one letter of the name in a narrow column (field 2026-12-24).
+    let note: unknown = nothing;
     if (st === "active" && lane.error) {
-      right = html`<span class="q-err"><ha-icon icon="mdi:alert-circle-outline"></ha-icon>${this._robotErrorLabel(lane.error)}</span>`;
+      note = html`<span class="q-err"><ha-icon icon="mdi:alert-circle-outline"></ha-icon>${this._robotErrorLabel(lane.error)}</span>`;
     } else if (st === "active") right = html`<b class="q-pct">${pct}&thinsp;%</b>`;
     else if (st === "sent") right = html`<span>${this._t("starting")}</span>`;
     else if (st === "done") right = html`<span>${it.finish_at ? this._clockStr(it.finish_at) : ""}</span>`;
@@ -4067,17 +4070,18 @@ export class AnyVacCard extends LitElement {
     } else if (it.held === "station") {
       // docs/57 §12 (1.81.0): no water / no mop / dock tank — the mop goes on
       // its own once that is fixed; nothing to retry.
-      right = html`<span class="q-wait" title=${this._t("Mopping goes on by itself once this is fixed")}>
+      note = html`<span class="q-wait" title=${this._t("Mopping goes on by itself once this is fixed")}>
         <ha-icon icon="mdi:water-off"></ha-icon>${this._stationText(it.held_reason)}</span>`;
     } else if (it.held === "dry_failed") {
       // docs/55 §8 (1.80.0): the vacuuming of this room failed — the mop waits
       // for it (Retry = vacuum again, then mop; or the robot finishes the room
       // from the app; or Cancel the job).
-      right = html`<span class="q-wait"><ha-icon icon="mdi:timer-sand"></ha-icon>${this._t("waits for the vacuuming")}</span>
-        <button class="q-retry" @click=${(e: Event) => { e.stopPropagation(); this._editJob({ retry: [room], mode: kind }); }}>
+      note = html`<span class="q-wait"><ha-icon icon="mdi:timer-sand"></ha-icon>${this._t("waits for the vacuuming")}</span>`;
+      right = html`<button class="q-retry" @click=${(e: Event) => { e.stopPropagation(); this._editJob({ retry: [room], mode: kind }); }}>
         <ha-icon icon="mdi:refresh"></ha-icon><span>${this._t("Retry")}</span></button>`;
     } else if (waitNames.length) {
-      right = html`<span class="q-wait"><ha-icon icon="mdi:lock-outline"></ha-icon>${this._t("after {names}", { names: waitNames.join(", ") })}</span>`;
+      note = html`<span class="q-wait"><ha-icon icon="mdi:lock-outline"></ha-icon>${this._t("after {names}", { names: waitNames.join(", ") })}</span>`;
+      right = html`<span>${it.start_at ? this._clockStr(it.start_at) : ""}</span>`;
     } else right = html`<span>${it.start_at ? this._clockStr(it.start_at) : ""}</span>`;
     const queued = lane.items.filter((x) => x.state === "queued");
     const qi = queued.findIndex((x) => x.id === it.id);
@@ -4116,6 +4120,7 @@ export class AnyVacCard extends LitElement {
           ${lead}
           ${withRobot ? this._vacChip(lane.ent) : nothing}
           <span class="q-name">${this._roomLabel(it, names)}${withRobot ? html` <small>· ${this._t(kind)}</small>` : nothing}
+            ${note !== nothing ? html`<small class="q-note">${note}</small>` : nothing}
             ${st === "blocked" ? html`<small class="q-reason">${this._blockedReason(it.reason, it.error, it)}</small>` : nothing}
             ${st === "active" && it.overrun ? html`<small class="q-reason q-reason--warn"
               title=${this._t("Takes clearly longer than this room usually does — check for a cable, a sock or a closed door.")}>${
@@ -14850,13 +14855,14 @@ export class AnyVacCard extends LitElement {
     .q-lead { --mdc-icon-size: 15px; flex-shrink: 0; color: rgba(var(--avc-ink-rgb), 0.5); }
     .q-lead--ok { color: rgb(var(--avc-ok-rgb)); }
     .q-lead--err { color: rgb(var(--avc-err-rgb)); }
-    .q-name { flex: 1; min-width: 0; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .q-name { flex: 1; min-width: 0; padding: 4px 0; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .q-row--done .q-name { color: rgba(var(--avc-ink-rgb), 0.5); }
     .q-row--active .q-name { font-weight: 600; }
     /* The progress bar sits at the row's bottom edge: keep the text clear of
        it, or a second line ("Running long") runs into it (field 2026-12-21). */
     .q-row--active { padding-top: 3px; padding-bottom: 10px; }
     .q-row--blocked { background: rgba(var(--avc-err-rgb), 0.09); }
+    small.q-note { display: block; white-space: normal; --mdc-icon-size: 14px; }
     small.q-reason { display: block; white-space: normal; color: rgb(var(--avc-err-rgb)); }
     small.q-reason--warn { color: rgb(var(--avc-warn-rgb)); }
     .q-right {

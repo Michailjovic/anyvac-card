@@ -131,3 +131,16 @@ test("I a room held by an unreadable sensor says so", async ({ page }) => {
   await mount(page, { width: 1270, height: 714, jp, lang: "cs" });
   expect((await txt(page, ".q-alerts > span")).join()).toContain("binary_sensor.kid není k dispozici");
 });
+test("J a waiting row keeps the room name readable in a narrow column (field 2026-12-24)", async ({ page }) => {
+  const lane = (items: any[]) => ({ mode: "rooms", state: "cleaning", items });
+  const at = new Date(Date.now() + 9e5).toISOString();
+  const jp = { ...HELD, warnings: [], item_warnings: [], queues: {
+    "vacuum.s6": lane([it("d1", "Kitchen", "dry", "active", { pct: 40 })]),
+    "vacuum.s8": lane([it("w1", "Kitchen", "wet", "queued", { waits_for: ["vacuum.s6"], start_at: at })]) } };
+  await mount(page, { width: 760, height: 714, jp });
+  const r = await page.evaluate(() => {
+    const row = (window as any).__card.shadowRoot.querySelector(".q-row--queued"); const n = row.querySelector(".q-name");
+    return { over: n.scrollWidth - n.clientWidth, text: n.textContent.replace(/\s+/g, " ").trim(), note: !!n.querySelector(".q-note") };
+  });
+  expect(r.note).toBe(true); expect(r.text).toContain("after S6"); expect(r.over).toBeLessThanOrEqual(0);
+});

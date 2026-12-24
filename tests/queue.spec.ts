@@ -99,7 +99,7 @@ const q = (page: Page) => page.evaluate(() => {
     lanes: Array.from(root.querySelectorAll(".q-lane")).map((l) => ({
       name: (() => { const n = l.querySelector(".q-lane-name")?.cloneNode(true) as Element | undefined; n?.querySelector("small")?.remove(); return t(n); })(),
       sub: t(l.querySelector(".q-lane-name small")),
-      rows: Array.from(l.querySelectorAll(".q-row")).map((r) => ({ name: t(r.querySelector(".q-name")), right: t(r.querySelector(".q-right")), cls: r.className })),
+      rows: Array.from(l.querySelectorAll(".q-row")).map((r) => ({ name: t(r.querySelector(".q-name")).replace(t(r.querySelector(".q-note")), "").trim(), note: t(r.querySelector(".q-note")), right: t(r.querySelector(".q-right")), cls: r.className })),
     })),
     secs: Array.from(root.querySelectorAll(".q-sec")).map((s) => ({
       title: t(s.querySelector(".q-sec-title")),
@@ -119,7 +119,7 @@ test("lanes by robot: states from job_progress.queues, removed rows gone, wet wa
   expect(s.lanes.map((l) => l.sub)).toEqual(["done", "Kitchen", "waiting"]);
   expect(s.lanes[1].rows.map((r) => r.name)).toEqual(["Kitchen", "Bathroom"]); // d4 removed
   expect(s.lanes[1].rows[0].right).toBe("64 %");
-  expect(s.lanes[2].rows[1].right).toBe("after S7");
+  expect(s.lanes[2].rows[1].note).toBe("after S7");
   expect(s.lanes[2].rows[0].cls).toContain("q-row--blocked");
   expect(s.alerts).toContain("S8: Hall (wet) — water tank empty");
 });
@@ -130,7 +130,7 @@ test("a charging stop the timing model put in shows before the room it is for", 
     const root = (window as any).__card.shadowRoot as ShadowRoot;
     return Array.from(root.querySelectorAll(".q-item")).filter((i) => i.querySelector(".q-stop")).map((i) => ({
       stop: (i.querySelector(".q-stop")?.textContent ?? "").replace(/\s+/g, " ").trim(),
-      room: (i.querySelector(".q-name")?.textContent ?? "").trim(),
+      room: (i.querySelector(".q-name")?.textContent ?? "").trim().split(/\s+/)[0],
     }));
   });
   expect(stops).toEqual([{ stop: "Charges to 72 % first ~36 min", room: "Bathroom" }]);
@@ -154,8 +154,8 @@ test("a robot stopped on its own error says so in its lane and on the room under
   await page.waitForTimeout(300);
   const s = await q(page);
   expect(s.lanes[1].sub).toBe("Dustbin missing");
-  expect(s.lanes[1].rows[0].right).toBe("Dustbin missing");
-  expect(s.lanes[1].rows[1].right).not.toContain("Dustbin");
+  expect(s.lanes[1].rows[0].note).toBe("Dustbin missing");
+  expect(s.lanes[1].rows[1].note).not.toContain("Dustbin");
 });
 
 test("a room running long says so on its row (docs/54 B2)", async ({ page }) => {
@@ -482,7 +482,7 @@ test("docs/55 §8: a mop held by a failed dry pass waits in the queue with Retry
   });
   await page.waitForTimeout(200);
   const s = await q(page);
-  expect(s.lanes[2].rows[2].right).toContain("waits for the vacuuming");
+  expect(s.lanes[2].rows[2].note).toContain("waits for the vacuuming");
   expect(s.lanes[2].rows[2].cls).not.toContain("q-row--blocked");
   await shadow(page, ".q-lane").nth(2).locator(".q-row").nth(2).locator(".q-retry").click();
   expect(await calls(page, "edit_job")).toEqual([{ retry: ["Bathroom"], mode: "wet" }]);
@@ -506,7 +506,7 @@ test("a mop held by the station says why and has no Retry (1.81.0)", async ({ pa
   });
   await page.waitForTimeout(200);
   const s = await q(page);
-  expect(s.lanes[2].rows[2].right).toContain("the clean water tank is empty");
+  expect(s.lanes[2].rows[2].note).toContain("the clean water tank is empty");
   expect(s.lanes[2].rows[2].cls).not.toContain("q-row--blocked");
   expect(await shadow(page, ".q-lane").nth(2).locator(".q-row").nth(2).locator(".q-retry").count()).toBe(0);
 });
