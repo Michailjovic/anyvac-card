@@ -1,46 +1,79 @@
+# Releases the version that is on the default branch.
+#
+# To release: commit and push, then Actions → "Release" → Run workflow. Leave the tag empty. The
+# workflow checks the version, builds and tests the card, makes the release as a draft, attaches
+# dist/anyvac-card.js, reads it back, and only then publishes it (tools/release.js). The tag is
+# created with the release, the text is the version's section in CHANGELOG.md. If a step fails,
+# nothing is published.
+#
+# A release published by hand on GitHub still gets its file, but without the tests.
+# To (re)attach the file of an old release: Run workflow and enter its tag (e.g. v1.84.0).
 name: Release
 
-# Triggers when you manually create a release on GitHub.
-# The built dist/anyvac-card.js is committed in the repo, so this workflow
-# just attaches it to the release — no build step needed.
 on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Leave empty to release the current version. An existing tag: only re-attach its file"
+        required: false
   release:
-    types: [created]
+    types: [published]
 
 permissions:
   contents: write
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
-  attach:
+  release:
+    if: github.event_name == 'workflow_dispatch' && inputs.tag == ''
     runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
-
-      # docs/21 §5d: a single-shot upload can hit a transient GitHub 503 and
-      # leave the release without its asset — HACS would then just report an
-      # unhelpful "unknown error" with no indication anything failed here.
-      # Retry a few times with backoff before giving up.
-      - name: Attach JS to release (retry on transient GitHub errors)
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.event.release.tag_name }}
+      - name: Only from the default branch
+        if: github.ref_name != github.event.repository.default_branch
+        run: echo "::error::Run this on the default branch" && exit 1
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Is this version ready?
+        run: node tools/release.js check
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      # dist/ is committed (HACS falls back to it), so it has to be the build of this very source.
+      - name: The committed dist is the build of this source
         run: |
-          for i in 1 2 3 4 5; do
-            if gh release upload "$TAG" dist/anyvac-card.js --clobber; then
-              exit 0
-            fi
-            echo "Upload attempt $i failed, retrying in $((i*10))s..."
-            sleep $((i*10))
-          done
-          echo "::error::failed to upload dist/anyvac-card.js to release $TAG after 5 attempts"
-          exit 1
+          git diff --quiet -- dist || { echo "::error::dist/anyvac-card.js is not the build of src/: run npm run build and commit it"; exit 1; }
+      - name: Browser tests
+        run: npx playwright install --with-deps chromium && npx playwright test --retries=2
+      - name: Draft, file, publish
+        run: node tools/release.js publish
 
-      # Fail the build loudly if the asset isn't actually there, instead of a
-      # green CI run masking a release HACS users can't install from.
-      - name: Verify asset is attached
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.event.release.tag_name }}
+  attach:
+    if: github.event_name == 'release' || inputs.tag != ''
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TAG }}
+      # An old tag has no tools/release.js of its own.
+      - name: Release script of the default branch
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: .release-tools
+          sparse-checkout: tools/release.js
+          sparse-checkout-cone-mode: false
+      - name: Attach the file
         run: |
-          gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx 'anyvac-card.js' \
-            || { echo "::error::asset anyvac-card.js NOT attached to release $TAG"; exit 1; }
+          mkdir -p tools && cp .release-tools/tools/release.js tools/release.js
+          node tools/release.js attach "$TAG"
