@@ -4,6 +4,44 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.84.0
+
+Pairs with integration 1.84.0. Faults found in the 2026-12-24 audit
+(docs/58) and a lighter build (docs/59 §7).
+
+- **Fixed: the portrait bar offered START while a job was running.** It looked
+  at the robots' states, so a robot washing its mop, charging or waiting
+  ("docked") brought START back — and holding it replaced the running job. The
+  bar now follows the job itself. For a clean started elsewhere (the Roborock
+  app) CANCEL sends that robot home; it used to call `anyvac.cancel`, which
+  had nothing to stop.
+- **Fixed: one failed plan marked every room "no robot" until the selection
+  changed.** Typical after a Home Assistant restart with the card open. The
+  card now asks again after 5 s and marks nothing meanwhile.
+- **Fixed: "Done around HH:MM" stood still on an idle card.** Finish times,
+  ages and waiting minutes are worded again every 30 s while the page is
+  visible, and at once when it comes back.
+- **Fixed: "mopping will wait" stayed after the tank was filled** (and did not
+  appear when it ran empty). The plan is asked again when the robot can or
+  cannot mop, and after a job ends (it may have taught new times).
+- **Fixed: a problem in the queue was listed twice**, the second time in
+  English. It is worded once, in the card's language.
+- **Hold buttons work from the keyboard** — hold Enter or Space.
+- New texts: a room held because its rule's sensor is not available, and a job
+  that ran out of time.
+- **Smaller download: 154 → 139 KB (gzip).** Comments and indents of the style
+  sheets and a second copy of `lit-html` are no longer shipped. No function
+  removed; the styles were compared rule by rule with the previous build.
+
+## 1.83.5
+
+Card only (integration stays 1.83.4).
+
+- **Fixed: the second line of an active queue row ran into its progress
+  bar.** "Running long · +24 min" sat on top of the bar at the row's bottom
+  edge (field 2026-12-21); the active row now keeps room for the bar under
+  its text.
+
 ## 1.83.4
 
 Pairs with integration 1.83.4.

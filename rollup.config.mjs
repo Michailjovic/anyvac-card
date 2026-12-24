@@ -1,6 +1,37 @@
 import resolve from "@rollup/plugin-node-resolve";
 import typescript from "@rollup/plugin-typescript";
 import terser from "@rollup/plugin-terser";
+import ts from "typescript";
+
+/**
+ * docs/59 §7 (1.84.0): terser does not look inside template literals, so every
+ * comment and indent of the `css` blocks shipped with the card. They stay in
+ * the source and are left out of the build. Only `css` — in `html` white space
+ * between tags is content. A TypeScript transformer, because the plugin reads
+ * the sources itself and never sees what a Rollup `transform` returned.
+ */
+const slimCss = (ctx) => (file) => {
+  const f = ctx.factory;
+  const slim = (t) => t.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s*\n\s*/g, "\n");
+  const visit = (n) => {
+    if (ts.isTaggedTemplateExpression(n) && ts.isIdentifier(n.tag) && n.tag.text === "css") {
+      const t = n.template;
+      const two = (x) => [slim(x.text), slim(x.rawText ?? x.text)];
+      const template = ts.isNoSubstitutionTemplateLiteral(t)
+        ? f.createNoSubstitutionTemplateLiteral(...two(t))
+        : f.createTemplateExpression(
+          f.createTemplateHead(...two(t.head)),
+          t.templateSpans.map((s) => f.createTemplateSpan(
+            s.expression,
+            ts.isTemplateTail(s.literal) ? f.createTemplateTail(...two(s.literal)) : f.createTemplateMiddle(...two(s.literal)),
+          )),
+        );
+      return f.updateTaggedTemplateExpression(n, n.tag, n.typeArguments, template);
+    }
+    return ts.visitEachChild(n, visit, ctx);
+  };
+  return ts.visitNode(file, visit);
+};
 
 /**
  * The bundle shipped unminified until 1.1.0, which cost roughly half the
@@ -33,6 +64,7 @@ export default {
     typescript({
       declaration: false,
       sourceMap: false,
+      transformers: { before: [slimCss] },
     }),
     terser({
       keep_fnames: true,

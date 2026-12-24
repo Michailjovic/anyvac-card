@@ -23,7 +23,9 @@ import {
   EDITOR_NAME,
   CARD_VERSION,
   HOLD_DURATION_MS,
+  CLOCK_EVERY_MS,
   LIVE_VIEW_EVERY_MS,
+  PLAN_RETRY_MS,
   HOLD_MOVE_CANCEL_PX,
   STATUS_MAP,
   RUN_KIND_COLOR,
@@ -771,6 +773,8 @@ export class AnyVacCard extends LitElement {
    *  cleaning/paused and debug_room_progress is on, so it does not re-render otherwise. */
   @state() private _now = Date.now();
   private _tickTimer: number | null = null;
+  private _clockTimer: number | null = null;
+  private _planRetry: number | null = null;
   // docs/54 A2.1: `anyvac.live_view` heartbeat while the card is visible.
   private _liveViewTimer: number | null = null;
   private _liveViewAt = 0;
@@ -901,11 +905,13 @@ export class AnyVacCard extends LitElement {
     }
     this._setupPanelViewObserver();
     this._scheduleMeasure();
+    this.addEventListener("keydown", this._onHoldKey);
+    this.addEventListener("keyup", this._onHoldKey);
     if (!this._liveViewTimer) {
       this._liveViewTimer = window.setInterval(() => this._sendLiveView(), LIVE_VIEW_EVERY_MS);
     }
     if (!this._onVisibility) {
-      this._onVisibility = () => this._sendLiveView(true);
+      this._onVisibility = () => { this._sendLiveView(true); if (!document.hidden) this.requestUpdate(); };
       document.addEventListener("visibilitychange", this._onVisibility);
     }
     if (!this._tickTimer) {
@@ -917,6 +923,14 @@ export class AnyVacCard extends LitElement {
           this._now = Date.now();
         }
       }, 1000);
+    }
+    if (!this._clockTimer) {
+      // docs/58 A17: "Done around", ages and waiting minutes are worded from
+      // the time of the render, and a home where nothing happens never renders
+      // again — a wall tablet showed a finish time hours old. ~14 ms per render.
+      this._clockTimer = window.setInterval(() => {
+        if (!document.hidden) this.requestUpdate();
+      }, CLOCK_EVERY_MS);
     }
   }
 
@@ -1207,11 +1221,16 @@ export class AnyVacCard extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.removeEventListener("keydown", this._onHoldKey);
+    this.removeEventListener("keyup", this._onHoldKey);
+    this._holdKey = null;
     this._cancelHold();
     if (this._measureRaf) { cancelAnimationFrame(this._measureRaf); this._measureRaf = 0; }
     if (this._measureTimer !== null) { clearTimeout(this._measureTimer); this._measureTimer = null; }
     if (this._settleTimer !== null) { clearTimeout(this._settleTimer); this._settleTimer = null; }
     if (this._tickTimer) { clearInterval(this._tickTimer); this._tickTimer = null; }
+    if (this._clockTimer) { clearInterval(this._clockTimer); this._clockTimer = null; }
+    if (this._planRetry !== null) { clearTimeout(this._planRetry); this._planRetry = null; }
     if (this._liveViewTimer) { clearInterval(this._liveViewTimer); this._liveViewTimer = null; }
     if (this._onVisibility) {
       document.removeEventListener("visibilitychange", this._onVisibility);
@@ -2619,6 +2638,24 @@ export class AnyVacCard extends LitElement {
     this._cancelHold();
   };
 
+  /** docs/58 A20: Enter / Space held on a hold button (every one carries the
+   *  `.hold-ring`) works like a finger held on it. One listener for the card,
+   *  so no button can be forgotten. */
+  private _holdKey: HTMLElement | null = null;
+  private _onHoldKey = (e: KeyboardEvent): void => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    if (e.type === "keyup") {
+      if (this._holdKey) { this._holdKey = null; this._cancelHold(); }
+      return;
+    }
+    const el = e.composedPath()[0] as HTMLElement | undefined;
+    if (!(el instanceof HTMLButtonElement) || el.disabled || !el.querySelector(":scope > .hold-ring")) return;
+    e.preventDefault();
+    if (e.repeat || this._holdKey) return;
+    this._holdKey = el;
+    el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: false, cancelable: true }));
+  };
+
   /** docs/25 §10 field report (2026-07-25): see `HOLD_MOVE_CANCEL_PX` doc
    *  comment — cancels an in-progress hold once the pointer has moved past
    *  the threshold from its start position, catching the Android
@@ -2925,6 +2962,7 @@ export class AnyVacCard extends LitElement {
     station?: Map<string, string>;
   } | null = null;
   private _planFetchKey = "";
+  private _planFailedKey = "";
   /** Identity of a plan preview: everything the backend's answer depends on.
    *
    *  room_pins is part of it (not just selKeys/mode/roles) so that tapping an
@@ -2949,7 +2987,11 @@ export class AnyVacCard extends LitElement {
     const presets = this._config.vacuums.map((v) => this._activePresetId(v));
     // docs/54 B1: a room rule that takes hold or lets go changes the plan.
     const held = selKeys.filter((k) => this._roomRules(k).some((r) => r.active));
-    return JSON.stringify([selKeys, mode, roles, presets, this._pinsAttr(), held]);
+    // docs/58 A18: a robot that cannot mop now (`mop_blocked`: empty tank, no
+    // mop) or can again; and a job that ended (it may have taught new times).
+    const blocked = this._config.vacuums.map((v) => (this._intAttrs(v)?.mop_blocked as string | null | undefined) ?? null);
+    const job = !!this._jobProgress();
+    return JSON.stringify([selKeys, mode, roles, presets, this._pinsAttr(), held, blocked, job]);
   }
   /** docs/57 §12 (1.81.0): words for a station reason (`station.py` REASONS). */
   private _stationText(reason: unknown): string {
@@ -2981,7 +3023,8 @@ export class AnyVacCard extends LitElement {
   }
   private _fetchPlan(selKeys: string[], mode: "dry" | "wet" | "both"): void {
     const key = this._planKey(selKeys, mode);
-    if (key === this._planFetchKey) return;
+    if (key === this._planFetchKey || (this._planRetry !== null && this._planFailedKey === key)) return;
+    this._planFailedKey = "";
     this._planFetchKey = key;
     void (async () => {
       try {
@@ -3010,7 +3053,15 @@ export class AnyVacCard extends LitElement {
         };
       } catch (err) {
         console.warn("[anyvac-card] anyvac.plan preview failed:", err);
-        if (this._planFetchKey === key) this._planPreview = { key, dry: new Map(), wet: new Map(), eta: null, unsequenced: [] };
+        if (this._planFetchKey !== key) return;
+        // docs/58 A16: no answer is not "no robot for any room" (the red
+        // markers) — forget the question and ask again in a moment. Typical
+        // case: the card is open while Home Assistant starts.
+        this._planFetchKey = "";
+        this._planFailedKey = key;
+        if (this._planRetry === null) {
+          this._planRetry = window.setTimeout(() => { this._planRetry = null; this.requestUpdate(); }, PLAN_RETRY_MS);
+        }
       }
     })();
   }
@@ -3859,8 +3910,13 @@ export class AnyVacCard extends LitElement {
       .sort((a, b) => (order.get(a.ent) ?? 99) - (order.get(b.ent) ?? 99));
   }
 
-  private _blockedReason(reason: unknown, error?: unknown): string {
+  private _blockedReason(reason: unknown, error?: unknown, it?: Record<string, any>): string {
     const r = String(reason ?? "");
+    if (r === "rule" && it?.rule_unknown) {
+      // docs/58 A9: the rule's sensor cannot be read — held to be safe.
+      const ent = String(it.rule_entity ?? "");
+      return this._t("held — {name} is not available", { name: (this.hass.states[ent]?.attributes?.friendly_name as string | undefined) ?? ent });
+    }
     // docs/55: the robot's own error that stopped the room, readable.
     if (r === "error" && typeof error === "string" && error && error !== "error") {
       return `${this._t("robot error")} · ${this._robotErrorLabel(error)}`;
@@ -3877,6 +3933,7 @@ export class AnyVacCard extends LitElement {
       "dry pass failed": "vacuuming did not finish",
       "stopped early": "left the room unfinished",
       interrupted: "interrupted before the room was done",
+      timeout: "the job ran out of time",
     };
     return this._t(map[r] ?? (r.replace(/_/g, " ") || "blocked"));
   }
@@ -4059,7 +4116,7 @@ export class AnyVacCard extends LitElement {
           ${lead}
           ${withRobot ? this._vacChip(lane.ent) : nothing}
           <span class="q-name">${this._roomLabel(it, names)}${withRobot ? html` <small>· ${this._t(kind)}</small>` : nothing}
-            ${st === "blocked" ? html`<small class="q-reason">${this._blockedReason(it.reason, it.error)}</small>` : nothing}
+            ${st === "blocked" ? html`<small class="q-reason">${this._blockedReason(it.reason, it.error, it)}</small>` : nothing}
             ${st === "active" && it.overrun ? html`<small class="q-reason q-reason--warn"
               title=${this._t("Takes clearly longer than this room usually does — check for a cable, a sock or a closed door.")}>${
               this._t("Running long · +{min} min", { min: Math.max(1, Math.round(Number(it.overrun_min ?? 0))) })}</small>` : nothing}</span>
@@ -4112,12 +4169,15 @@ export class AnyVacCard extends LitElement {
     if (this._queueAdd) return this._renderQueueAdd(jp, names);
     const view = this._queueViewEff();
     const blocked = lanes.flatMap((l) => l.items.filter((it) => it.state === "blocked").map((it) => ({ l, it })));
-    const warnings = (Array.isArray(jp.warnings) ? jp.warnings : []) as string[];
+    // Warnings tied to an item are worded from the item itself (its reason or
+    // why it is held), in the card's language — not twice (docs/58 A19).
+    const tied = new Set((Array.isArray(jp.item_warnings) ? jp.item_warnings : []) as string[]);
+    const warnings = ((Array.isArray(jp.warnings) ? jp.warnings : []) as string[]).filter((w) => !tied.has(w));
     const alerts = blocked.length || warnings.length ? html`
       <div class="q-alerts" role="alert">
         ${blocked.map(({ l, it }) => html`<span><ha-icon icon="mdi:alert-outline"></ha-icon>${this._t("{name}: {room} ({kind}) — {reason}", {
           name: l.vac ? this._vacName(l.vac) : l.ent, room: this._roomLabel(it, names), kind: this._t(it.kind === "wet" ? "wet" : "dry"),
-          reason: this._blockedReason(it.reason, it.error) })}</span>`)}
+          reason: this._blockedReason(it.reason, it.error, it) })}</span>`)}
         ${warnings.map((w) => html`<span class="q-alert--warn"><ha-icon icon="mdi:information-outline"></ha-icon>${w}</span>`)}
       </div>` : nothing;
     const visible = (l: { items: Array<Record<string, any>> }) => l.items.filter((it) => it.state !== "removed");
@@ -5033,7 +5093,11 @@ export class AnyVacCard extends LitElement {
     const hasInt = vacs.some((v) => this._intAttrs(v));
     const selKeys = this._allRoomKeys().filter((k) => this._isRoomSelectedAny(k, vacs));
     const runKeys = selKeys.length ? selKeys : this._allRoomKeys();
-    const anyCleaning = vacs.some((v) => this._isCleaning(v));
+    // docs/58 A1: a job that is under way decides, not the robots' states — a
+    // robot washing its mop, charging or waiting reads "docked", and the bar
+    // offered START, which replaced the running job (docs/14 rule 4).
+    const job = !!this._jobProgress();
+    const anyCleaning = job || vacs.some((v) => this._isCleaning(v));
     const hid = "startbar";
     const modeIcon = { dry: "mdi:broom", wet: "mdi:water", both: "mdi:water-plus" }[this._planMode];
     const modeLabel = this._t({ dry: "Dry", wet: "Wet", both: "Both" }[this._planMode]);
@@ -5050,8 +5114,14 @@ export class AnyVacCard extends LitElement {
           ${modeSeg}
           <button class="start-bar start-bar--cancel ${this._holdId === hid ? "action-btn--holding" : ""}"
             @pointerdown=${this._holdStart(hid, () => {
-              if (hasInt) void this._call("anyvac", "cancel", {});
-              else for (const v of vacs) { if (this._isCleaning(v)) void this._pause(v); }
+              if (job) void this._call("anyvac", "cancel", {});
+              // A clean started elsewhere (the Roborock app) is no job of ours:
+              // `anyvac.cancel` has nothing to stop there.
+              else for (const v of vacs) {
+                if (!this._isCleaning(v)) continue;
+                if (hasInt) void this._call("vacuum", "return_to_base", { entity_id: v.entity });
+                else void this._pause(v);
+              }
             })}
             @pointermove=${this._holdMove}
             @pointerup=${this._holdEnd} @pointerleave=${this._holdEnd} @pointercancel=${this._holdEnd}>
@@ -11898,6 +11968,7 @@ export class AnyVacCard extends LitElement {
   private _ruleText(r: Record<string, any>): string {
     const ent = String(r.entity_id ?? "");
     const name = (this.hass.states[ent]?.attributes?.friendly_name as string | undefined) ?? ent;
+    if (r.unknown) return this._t("Skipped — {name} is not available, so the rule cannot be checked", { name });
     return this._t(r.action === "stop" ? "Stops while {name} is {state}" : "Skipped while {name} is {state}", { name, state: String(r.state ?? "") });
   }
 
@@ -14782,6 +14853,9 @@ export class AnyVacCard extends LitElement {
     .q-name { flex: 1; min-width: 0; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .q-row--done .q-name { color: rgba(var(--avc-ink-rgb), 0.5); }
     .q-row--active .q-name { font-weight: 600; }
+    /* The progress bar sits at the row's bottom edge: keep the text clear of
+       it, or a second line ("Running long") runs into it (field 2026-12-21). */
+    .q-row--active { padding-top: 3px; padding-bottom: 10px; }
     .q-row--blocked { background: rgba(var(--avc-err-rgb), 0.09); }
     small.q-reason { display: block; white-space: normal; color: rgb(var(--avc-err-rgb)); }
     small.q-reason--warn { color: rgb(var(--avc-warn-rgb)); }

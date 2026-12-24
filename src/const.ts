@@ -1,12 +1,16 @@
 export const CARD_NAME = "anyvac-card";
 export const EDITOR_NAME = "anyvac-card-editor";
-export const CARD_VERSION = "1.83.4";
+export const CARD_VERSION = "1.84.0";
 
 /** Hold duration in ms required to trigger START / PAUSE actions */
 export const HOLD_DURATION_MS = 600;
 /** docs/54: `anyvac.live_view` heartbeat period. The integration keeps the
  *  signal for 90 s, so one late beat does not stop the cloud live map. */
 export const LIVE_VIEW_EVERY_MS = 60_000;
+/** docs/58 A17: how often an idle card words its times again. */
+export const CLOCK_EVERY_MS = 30_000;
+/** docs/58 A16: the plan is asked again this long after a failed answer. */
+export const PLAN_RETRY_MS = 5_000;
 
 /** docs/25 §10 field report (2026-07-25): Android's swipe-up-from-bottom-edge
  *  gesture (app switcher / gesture nav) starts its touch on whatever's under

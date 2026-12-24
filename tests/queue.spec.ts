@@ -176,6 +176,15 @@ test("a room running long says so on its row (docs/54 B2)", async ({ page }) => 
   expect(s.lanes[1].rows[0].name).toBe("Kitchen Running long · +6 min");
   expect(s.lanes[1].rows[1].name).toBe("Bathroom"); // only the room under way
   expect(s.lanes[1].rows[0].right).toBe("64 %");
+  // The second line must not run into the progress bar under it (field 2026-12-21).
+  const gap = await page.evaluate(() => {
+    const root = (window as any).__card.shadowRoot;
+    const row = root.querySelectorAll(".q-lane")[1].querySelector(".q-row--active");
+    const text = row.querySelector(".q-reason").getBoundingClientRect();
+    const bar = row.querySelector(".q-bar").getBoundingClientRect();
+    return bar.top - text.bottom;
+  });
+  expect(gap).toBeGreaterThanOrEqual(1);
 });
 
 test("the view toggle switches to Now / Next / Done and is remembered", async ({ page }) => {
